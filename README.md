@@ -99,13 +99,14 @@ count of what GHC allocates between collections on the builds above agree:
 - `-A` is per thread, and from 16 MB the runtime hands the area out in 4 MB
   chunks, so a busy thread can take more than its share. That is why `-A`
   gains so much more with parallel compilation.
-- Giving `-H` a size makes no difference. A bare `-H` turns on an automatic
-  mode that replaces the size at the first major collection, and up to GHC
-  10.0 the built-in `-H` can't be turned off from the command line: `-H0` is
-  rejected as out of range. With `-H1g`, `-H2g` or `-H4g` the build times and
-  the number of collections are the same as without. GHC's development
-  branch accepts `-H0` since October 2026, so a later release will let a
-  fixed size be tried with `-H0 -H2g`.
+- Giving `-H` a size makes no difference up to GHC 10.0. A bare `-H` turns on
+  an automatic mode that replaces the size at the first major collection, and
+  the built-in `-H` can't be turned off: `-H0` is rejected as out of range.
+- GHC's development branch accepts `-H0` since October 2026, so there a fixed
+  size can be tried. On a nightly, with eight modules at once, `-H0 -H2g`
+  builds in 30.3 s and `-H0 -H1g -A16m` in 29.0 s, against 34.1 s as
+  configured and 27.5 s for `-A64m`. The fixed sizes hold the whole 2 GB or
+  1 GB; `-A64m` holds 0.9 GB. So `-A` is still the setting to tune.
 
 ## Limits
 
