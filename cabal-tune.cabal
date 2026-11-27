@@ -1,0 +1,48 @@
+cabal-version:   3.0
+name:            cabal-tune
+version:         0.1.0.0
+synopsis:        Find the GHC allocation area that builds a project fastest
+description:
+  GHC collects garbage while it compiles, and how often depends on the size
+  of its allocation area, the @-A@ runtime setting. @cabal-tune@ builds a
+  project from clean, reports how much of the time went on garbage
+  collection, and can repeat the build with larger areas to find the size
+  past which the build stops getting faster.
+
+license:         MPL-2.0
+license-file:    LICENSE
+category:        Development
+build-type:      Simple
+extra-doc-files: README.md
+tested-with:     GHC ==10.0.0.20261109
+
+common shared
+  default-language:   GHC2021
+  default-extensions: LambdaCase MultiWayIf
+  ghc-options:        -Wall
+
+library
+  import:          shared
+  hs-source-dirs:  src
+  exposed-modules:
+    Tune.Build
+    Tune.Report
+    Tune.Stats
+
+  build-depends:
+    , base       >=4.18 && <5
+    , directory  >=1.3  && <1.4
+    , filepath   >=1.4  && <1.6
+    , pretty     >=1.1  && <1.2
+    , process    >=1.6  && <1.7
+
+executable cabal-tune
+  import:         shared
+  hs-source-dirs: app
+  main-is:        Main.hs
+  build-depends:
+    , base
+    , cabal-tune
+    , directory
+    , filepath
+    , pretty

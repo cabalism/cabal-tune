@@ -1,1 +1,109 @@
 # cabal-tune
+
+Find the GHC allocation area that builds a project fastest.
+
+GHC collects garbage while it compiles. How often depends on the size of its
+allocation area, the `-A` runtime setting, which is 4 MB unless you change it.
+A larger area means fewer collections and often a faster build, at the cost of
+memory. The usual advice is to try `+RTS -A64m -RTS` and "experiment on your
+own workloads". `cabal-tune` does the experiment.
+
+This is a prototype. It runs on Unix only, because it wraps the compiler in a
+shell script.
+
+## Use
+
+Installed on the `PATH`, it is also a cabal external command, `cabal tune`.
+
+```
+$ cabal-tune -O0 -j8 --ghc-options=-j8 all
+```
+
+builds the project from clean once and reports how much of the time GHC spent
+collecting garbage.
+
+```
+$ cabal-tune --search -O0 -j8 --ghc-options=-j8 all
+```
+
+then repeats the build with larger areas, and says which to use and what it
+costs in memory.
+
+Everything from the first argument that isn't one of `cabal-tune`'s own
+options is passed to `cabal build`. Give the targets and the options you build
+with: the answer depends on them, and most of all on how many modules GHC
+compiles at once.
+
+- `--search`: try larger allocation areas.
+- `--runs N`: builds per area. The default is 1, or 2 with `--search`.
+- `--sizes A,B,...`: the areas to try, in megabytes, smallest first. All of
+  them are tried. Without this option the areas are 16, 32, 64, 128 and 256,
+  stopping once two in a row are no faster than an area that was.
+- `--with-ghc GHC`: the compiler, if `cabal path --compiler-info` can't say
+  which the project uses.
+- `--work-dir DIR`: where to build. The default is `dist-newstyle/tune` in the
+  project.
+
+## What it does
+
+1. Asks cabal for the project's compiler, and writes a script that runs it
+   with the area under test and has each compiler process write its runtime
+   statistics to a file of its own.
+2. Builds in a build directory of its own, removed before every build, so the
+   project's own build is left alone. Dependencies from outside the project
+   are built first and not timed.
+3. Times `cabal build`, and adds up the statistics of every compiler process.
+4. Takes a difference for real only if it is more than the spread between the
+   first builds, or more than 2% of their time. It recommends the smallest
+   area that builds within that margin of the fastest.
+
+The setting it recommends goes in `cabal.project.local`, or under
+`program-default-options` in cabal's configuration file to apply to every
+project. Neither changes the identity of packages in cabal's store. Don't use
+the `GHCRTS` environment variable: it applies to every Haskell program you
+run.
+
+## What to expect
+
+On the cabal repository, GHC 10.0, `-O0`, 24 cores:
+
+| Area | Eight modules at once | One module at a time |
+|---|---|---|
+| as configured | 35.5 s | 70.4 s |
+| 16 MB | 32.2 s | 71.4 s |
+| 32 MB | 29.1 s | 71.2 s |
+| 64 MB | 28.7 s | 70.3 s |
+| 128 MB | 28.5 s | 68.6 s |
+| 256 MB | 28.7 s | 68.1 s |
+
+Each figure is the mean of two builds. With parallel compilation a larger area
+is worth 19%, and nothing more is gained past 32 MB. With serial compilation,
+cabal's default, it is worth 3% and only from 128 MB: garbage collection time
+falls, but the rest of the compiler slows by nearly as much, and the smaller
+areas are a little slower than none. The share of time spent collecting
+garbage shows what could be gained, not what will be.
+
+## Why GHC's own setting falls short
+
+GHC is built to run with `-H`, which lets the allocation area grow into
+whatever memory the heap has used before and doesn't need now. Counting what
+GHC allocates between collections, on the same builds:
+
+- At `-O0` the heap stays small, a few hundred megabytes, so there is little
+  for the area to grow into: 15 to 75 MB with one module at a time, and back
+  to 4 MB whenever the heap is at its largest.
+- With eight modules at once the same allowance is divided between the
+  threads, and a collection starts as soon as one thread's part is full: 4 to
+  20 MB between collections for the whole process. `-A` is per thread, which
+  is why it gains so much more here.
+- Giving `-H` a size makes no difference. With `-H1g`, `-H2g` or `-H4g` the
+  build times and the number of collections are the same as without. The area
+  is larger for the first few collections and then follows the heap as
+  before.
+
+## Limits
+
+- Each area costs at least one clean build of the project.
+- It tunes `-A` only. Other runtime settings, and the number of jobs, are left
+  as given.
+- The answer is for one machine, one compiler and one set of build options.
