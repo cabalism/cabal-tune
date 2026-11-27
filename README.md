@@ -85,21 +85,27 @@ garbage shows what could be gained, not what will be.
 
 ## Why GHC's own setting falls short
 
-GHC is built to run with `-H`, which lets the allocation area grow into
-whatever memory the heap has used before and doesn't need now. Counting what
-GHC allocates between collections, on the same builds:
+GHC is built to run with `-H`, which sizes the allocation area after every
+collection. The runtime's source (`rts/sm/GC.c` and `rts/sm/Storage.c`) and a
+count of what GHC allocates between collections on the builds above agree:
 
-- At `-O0` the heap stays small, a few hundred megabytes, so there is little
-  for the area to grow into: 15 to 75 MB with one module at a time, and back
-  to 4 MB whenever the heap is at its largest.
-- With eight modules at once the same allowance is divided between the
-  threads, and a collection starts as soon as one thread's part is full: 4 to
-  20 MB between collections for the whole process. `-A` is per thread, which
-  is why it gains so much more here.
-- Giving `-H` a size makes no difference. With `-H1g`, `-H2g` or `-H4g` the
-  build times and the number of collections are the same as without. The area
-  is larger for the first few collections and then follows the heap as
-  before.
+- The allowance is twice the live data, less what the next collection needs.
+  At `-O0` there are only 100 to 250 MB live, which leaves an area of 15 to
+  75 MB with one module at a time, and the 4 MB minimum when the heap is at
+  its largest.
+- The allowance is divided equally between GHC's threads, busy or not, and a
+  collection starts as soon as one thread's part is full. With eight modules
+  at once the whole process allocates only 4 to 20 MB between collections.
+- `-A` is per thread, and from 16 MB the runtime hands the area out in 4 MB
+  chunks, so a busy thread can take more than its share. That is why `-A`
+  gains so much more with parallel compilation.
+- Giving `-H` a size makes no difference. A bare `-H` turns on an automatic
+  mode that replaces the size at the first major collection, and up to GHC
+  10.0 the built-in `-H` can't be turned off from the command line: `-H0` is
+  rejected as out of range. With `-H1g`, `-H2g` or `-H4g` the build times and
+  the number of collections are the same as without. GHC's development
+  branch accepts `-H0` since October 2026, so a later release will let a
+  fixed size be tried with `-H0 -H2g`.
 
 ## Limits
 
