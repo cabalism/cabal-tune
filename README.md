@@ -109,13 +109,13 @@ chain of a few large packages at `-O0`, the mean of two builds. The second is
 
 | Few large packages | `-j8` | `-j24` | `-j8`, `-A64m` | `-j24`, `-A64m` |
 |---|---|---|---|---|
-| alone | 70.4 s | | 70.3 s | |
+| alone | 70.4 s | 70.1 s | 70.3 s | 70.4 s |
 | `--semaphore` | 39.9 s | 40.5 s | 34.0 s | 34.0 s |
 | `-jN` in `ghc-options` | 35.6 s | 37.8 s | 29.0 s | 28.9 s |
 
 | Many small packages | `-j8` | `-j24` | `-j8`, `-A64m` | `-j24`, `-A64m` |
 |---|---|---|---|---|
-| alone | 148.5 s | 143.6 s | | |
+| alone | 148.5 s | 143.6 s | 137.1 s | 136.1 s |
 | `--semaphore` | 125.4 s | 115.0 s | 100.3 s | 95.9 s |
 | `-jN` in `ghc-options` | 110.1 s | 120.4 s | 83.4 s | 78.7 s |
 
@@ -128,6 +128,34 @@ chain of a few large packages at `-O0`, the mean of two builds. The second is
 - The semaphore keeps to N jobs. GHC's own threads don't, and with `-A64m`
   and 24 threads one GHC process held 2.1 GB. On a machine with fewer cores
   or less memory than this one the semaphore may be the better choice.
+
+### Older cabals and compilers
+
+The semaphore only works when cabal and GHC speak the same version of its
+protocol. cabal 3.12 to 3.16 speak version 1, as do GHC 9.8 to 9.14.1. cabal
+3.18 and later speak version 2, as do GHCs with a `Semaphore version` line in
+`ghc --info` (10.0, and prereleases of 9.14 after 9.14.1). When they differ
+the build still succeeds, but GHC compiles one module at a time, as with
+`-jN` alone. cabal 3.18 warns of this, and so does a newer GHC under an older
+cabal, but not at `-v0`. `cabal-tune` reports it.
+
+The 3.12.1.0 source of the cabal repository built with GHC 9.10.3 at `-j8`
+and `-O0`, the mean of two builds:
+
+| cabal | alone | `--semaphore` | `-j8` in `ghc-options` | `--semaphore`, `-A64m` | `-j8`, `-A64m` |
+|---|---|---|---|---|---|
+| 3.12.1.0 | 70.3 s | 43.0 s | 38.5 s | 38.4 s | 33.4 s |
+| 3.14.2.0 | 69.3 s | 42.8 s | 38.1 s | 37.9 s | 32.6 s |
+| 3.16.1.0 | 69.5 s | 42.4 s | 38.3 s | 37.9 s | 32.9 s |
+| 3.18.2.0 | 63.3 s | 63.5 s | 32.5 s | 63.9 s | 27.2 s |
+| master | 64.4 s | 64.2 s | 32.7 s | 65.1 s | 27.3 s |
+
+- `-jN` in `ghc-options` works the same with every cabal, and a larger area
+  gains about 5 s on each.
+- With cabal 3.18 and this GHC, adding `--semaphore` does nothing, and adding
+  it in place of `-j8` in `ghc-options` doubles the build time.
+- cabal 3.18 and master are about 6 s faster than the older ones whatever
+  the mode. I haven't looked into why.
 
 To give `-jN` to GHC for dependencies as well as the project's packages, put
 it under `package *` in the project file; `--ghc-options` on the command line

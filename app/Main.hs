@@ -12,7 +12,7 @@ import System.Environment (getArgs, lookupEnv)
 import System.Exit (die)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
-import Text.PrettyPrint (render, text, vcat)
+import Text.PrettyPrint (empty, render, text, vcat, ($$))
 import Text.Read (readMaybe)
 import Tune.Build
   ( Area (..)
@@ -23,7 +23,7 @@ import Tune.Build
   , measure
   , prepare
   )
-import Tune.Report (Row (..), diagnosis, margin, mean, table, verdict)
+import Tune.Report (Row (..), diagnosis, margin, mean, semaphoreNote, table, verdict)
 
 data Opts = Opts
   { optSearch :: Bool
@@ -138,6 +138,9 @@ main = do
       runs = fromMaybe (if optSearch opts then 2 else 1) $ optRuns opts
   either die pure =<< prepare setup
   base <- row setup runs AsConfigured
+  let note
+        | any runSemaphoreRefused (rowRuns base) = text "" $$ semaphoreNote
+        | otherwise = empty
   if optSearch opts
     then do
       rows <- case optSizes opts of
@@ -148,8 +151,9 @@ main = do
         , table (base : rows)
         , text ""
         , verdict base rows
+        , note
         ]
-    else putStrLn . render . vcat $ [text "", diagnosis base]
+    else putStrLn . render . vcat $ [text "", diagnosis base, note]
 
 -- | Build with one area and say how it went.
 row :: Setup -> Int -> Area -> IO Row

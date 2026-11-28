@@ -9,6 +9,7 @@ module Tune.Report
   , table
   , verdict
   , stanza
+  , semaphoreNote
   ) where
 
 import Data.List (find, transpose)
@@ -190,3 +191,15 @@ stanza :: Area -> Doc
 stanza area =
   text "program-options"
     $$ nest 2 (text "ghc-options: +RTS" <+> text (areaFlag area) <+> text "-RTS")
+
+-- | For a build that asked for the semaphore and didn't get it.
+semaphoreNote :: Doc
+semaphoreNote =
+  vcat . map text $
+    [ "Note: --semaphore had no effect on this build. This cabal and this GHC"
+    , "speak different versions of the semaphore protocol, so GHC compiled one"
+    , "module at a time, as with -jN alone. cabal speaks version 2 from 3.18,"
+    , "and a GHC that does has a \"Semaphore version\" line in ghc --info."
+    , "Unless the two agree, drop --semaphore and give GHC threads of its own"
+    , "with -jN in ghc-options."
+    ]

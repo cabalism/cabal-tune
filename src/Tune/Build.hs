@@ -70,6 +70,9 @@ data Run = Run
   { runSeconds :: Double
   -- ^ How long @cabal build@ took.
   , runStats :: Stats
+  , runSemaphoreRefused :: Bool
+  -- ^ Whether cabal or GHC said that they speak different versions of the
+  -- semaphore protocol, which leaves GHC compiling one module at a time.
   }
   deriving (Show)
 
@@ -197,7 +200,9 @@ measure setup area = do
             , ("CABAL_TUNE_STATS", statsDir setup)
             ]
           build =
-            (proc (setupCabal setup) (buildArgs setup ["-v0"]))
+            -- Not @-v0@, which hides cabal's warnings. The output goes
+            -- to a file.
+            (proc (setupCabal setup) (buildArgs setup ["-v1"]))
               { env = Just $ vars ++ filter ((`notElem` map fst vars) . fst) base
               }
           logFile = setupWork setup </> "build.log"
@@ -207,11 +212,20 @@ measure setup area = do
           build{std_out = UseHandle h, std_err = UseHandle h}
           (\_ _ _ p -> waitForProcess p)
       end <- getMonotonicTime
+      said <- readFile logFile
       if code /= ExitSuccess
-        then
-          Left . ("the build failed:\n" ++) . unlines . lastN 20 . lines
-            <$> readFile logFile
-        else Right . Run (end - start) <$> readStatsDir (statsDir setup)
+        then pure . Left . ("the build failed:\n" ++) . unlines . lastN 20 . lines $ said
+        else do
+          stats <- readStatsDir $ statsDir setup
+          pure . Right $ Run (end - start) stats (semaphoreRefused said)
+
+-- | Whether a build's output has cabal's warning that the compiler speaks
+-- another version of the semaphore protocol, or GHC's that cabal does.
+semaphoreRefused :: String -> Bool
+semaphoreRefused said =
+  any
+    (`isInfixOf` said)
+    ["Semaphore version mismatch", "protocol version mismatch"]
 
 lastN :: Int -> [a] -> [a]
 lastN n xs = drop (length xs - n) xs
