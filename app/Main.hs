@@ -12,7 +12,7 @@ import System.Environment (getArgs, lookupEnv)
 import System.Exit (die)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
-import Text.PrettyPrint (empty, render, text, vcat, ($$))
+import Text.PrettyPrint (render, text, vcat)
 import Text.Read (readMaybe)
 import Tune.Build
   ( Area (..)
@@ -23,7 +23,7 @@ import Tune.Build
   , measure
   , prepare
   )
-import Tune.Report (Row (..), diagnosis, margin, mean, semaphoreNote, table, verdict)
+import Tune.Report (Row (..), diagnosis, margin, mean, notes, table, verdict)
 
 data Opts = Opts
   { optSearch :: Bool
@@ -138,9 +138,7 @@ main = do
       runs = fromMaybe (if optSearch opts then 2 else 1) $ optRuns opts
   either die pure =<< prepare setup
   base <- row setup runs AsConfigured
-  let note
-        | any runSemaphoreRefused (rowRuns base) = text "" $$ semaphoreNote
-        | otherwise = empty
+  let note = notes base
   if optSearch opts
     then do
       rows <- case optSizes opts of

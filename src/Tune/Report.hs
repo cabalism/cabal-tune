@@ -9,7 +9,7 @@ module Tune.Report
   , table
   , verdict
   , stanza
-  , semaphoreNote
+  , notes
   ) where
 
 import Data.List (find, transpose)
@@ -25,7 +25,7 @@ import Text.PrettyPrint
   , ($$)
   , (<+>)
   )
-import Tune.Build (Area (..), Run (..), areaFlag, areaLabel)
+import Tune.Build (Area (..), GhcJobs (..), Run (..), areaFlag, areaLabel)
 import Tune.Stats (Stats (..), gcShare)
 
 -- | The builds made with one allocation area.
@@ -192,14 +192,33 @@ stanza area =
   text "program-options"
     $$ nest 2 (text "ghc-options: +RTS" <+> text (areaFlag area) <+> text "-RTS")
 
--- | For a build that asked for the semaphore and didn't get it.
-semaphoreNote :: Doc
-semaphoreNote =
-  vcat . map text $
-    [ "Note: --semaphore had no effect on this build. This cabal and this GHC"
-    , "speak different versions of the semaphore protocol, so GHC compiled one"
-    , "module at a time, as with -jN alone. cabal speaks version 2 from 3.18,"
-    , "and a GHC that does has a \"Semaphore version\" line in ghc --info."
-    , "Unless the two agree, drop --semaphore and give GHC threads of its own"
-    , "with -jN in ghc-options."
-    ]
+-- | Warnings about how the build ran GHC, each a way of asking for a
+-- parallel build and getting less than was asked for.
+notes :: Row -> Doc
+notes (Row _ runs) = vcat . concatMap (\ls -> text "" : map text ls) $ found
+  where
+    jobs = concatMap runJobs runs
+    refused = any runSemaphoreRefused runs
+    found =
+      [mismatch | refused]
+        ++ [overridden | SemaphoreOverridden `elem` jobs]
+        ++ [serial | not refused, not (null jobs), all (== OneAtATime) jobs]
+    mismatch =
+      [ "Note: --semaphore had no effect on this build. This cabal and this GHC"
+      , "speak different versions of the semaphore protocol, so GHC compiled one"
+      , "module at a time, as with -jN alone. cabal speaks version 2 from 3.18,"
+      , "and a GHC that does has a \"Semaphore version\" line in ghc --info."
+      , "Unless the two agree, drop --semaphore and give GHC threads of its own"
+      , "with -jN in ghc-options."
+      ]
+    overridden =
+      [ "Note: --semaphore had no effect on this build. GHC was given both the"
+      , "semaphore and -jN from ghc-options, and obeys the later, which is -jN."
+      , "Each GHC ran its own threads, outside cabal's count of jobs. Use one or"
+      , "the other."
+      ]
+    serial =
+      [ "Note: GHC compiled one module at a time. cabal's -jN builds packages"
+      , "side by side but doesn't make GHC compile in parallel. For that, add"
+      , "--semaphore, or -jN to ghc-options."
+      ]

@@ -3,6 +3,7 @@ module Tune.Build
   ( Setup (..)
   , Area (..)
   , Run (..)
+  , GhcJobs (..)
   , areaLabel
   , areaFlag
   , findCompiler
@@ -22,6 +23,7 @@ import System.Directory
   , findExecutable
   , getPermissions
   , removeDirectoryRecursive
+  , removeFile
   , setOwnerExecutable
   , setPermissions
   )
@@ -70,11 +72,25 @@ data Run = Run
   { runSeconds :: Double
   -- ^ How long @cabal build@ took.
   , runStats :: Stats
+  , runJobs :: [GhcJobs]
+  -- ^ How each GHC that compiled modules was told to go about it.
   , runSemaphoreRefused :: Bool
   -- ^ Whether cabal or GHC said that they speak different versions of the
   -- semaphore protocol, which leaves GHC compiling one module at a time.
   }
   deriving (Show)
+
+-- | What a GHC compiling a component was told about parallel jobs.
+data GhcJobs
+  = -- | Nothing, so one module at a time.
+    OneAtATime
+  | -- | To take jobs from cabal's semaphore.
+    FromSemaphore
+  | -- | To run threads of its own, with @-j@.
+    OwnThreads
+  | -- | Both, with @-j@ the later, which GHC obeys.
+    SemaphoreOverridden
+  deriving (Eq, Show)
 
 -- | The project's compiler: the one given, or else the one named in the
 -- plan that a dry run of the build writes. Every cabal that has @build@
@@ -217,7 +233,21 @@ measure setup area = do
         then pure . Left . ("the build failed:\n" ++) . unlines . lastN 20 . lines $ said
         else do
           stats <- readStatsDir $ statsDir setup
-          pure . Right $ Run (end - start) stats (semaphoreRefused said)
+          jobs <- readJobs $ jobsFile setup
+          pure . Right $ Run (end - start) stats jobs (semaphoreRefused said)
+
+-- | What the wrapper wrote of each compiler's arguments.
+readJobs :: FilePath -> IO [GhcJobs]
+readJobs file = do
+  there <- doesFileExist file
+  if there then mapMaybe parse . lines <$> readFile file else pure []
+  where
+    parse = \case
+      "serial" -> Just OneAtATime
+      "semaphore" -> Just FromSemaphore
+      "threads" -> Just OwnThreads
+      "overridden" -> Just SemaphoreOverridden
+      _ -> Nothing
 
 -- | Whether a build's output has cabal's warning that the compiler speaks
 -- another version of the semaphore protocol, or GHC's that cabal does.
@@ -230,10 +260,11 @@ semaphoreRefused said =
 lastN :: Int -> [a] -> [a]
 lastN n xs = drop (length xs - n) xs
 
-binDir, buildDir, statsDir, wrapper :: Setup -> FilePath
+binDir, buildDir, statsDir, jobsFile, wrapper :: Setup -> FilePath
 binDir setup = setupWork setup </> "bin"
 buildDir setup = setupWork setup </> "build"
 statsDir setup = setupWork setup </> "stats"
+jobsFile setup = statsDir setup ++ ".jobs"
 wrapper setup = binDir setup </> "ghc"
 
 buildArgs :: Setup -> [String] -> [String]
@@ -248,7 +279,10 @@ cabalBuild setup extra =
 
 -- | Remove the last build and its statistics.
 clean :: Setup -> IO ()
-clean setup = mapM_ remove [buildDir setup, statsDir setup]
+clean setup = do
+  mapM_ remove [buildDir setup, statsDir setup]
+  listed <- doesFileExist $ jobsFile setup
+  when listed . removeFile $ jobsFile setup
   where
     remove dir = do
       there <- doesDirectoryExist dir
@@ -276,13 +310,36 @@ script file text = do
 
 -- | Runs the compiler with the allocation area under test, and has it
 -- write its statistics to a file of its own. A build runs many compiler
--- processes, and GHC's own option names one fixed file.
+-- processes, and GHC's own option names one fixed file. Also notes what
+-- each compiler that makes a component is told about parallel jobs, from
+-- its arguments and any response files, where the later of @-j@ and
+-- @-jsem@ is the one GHC obeys.
 ghcScript :: FilePath -> String
 ghcScript ghc =
   unlines
     [ "#!/bin/sh"
     , "# Written by cabal-tune."
     , "if [ -n \"$CABAL_TUNE_STATS\" ]; then"
+    , "  jobs=serial"
+    , "  make="
+    , "  look() {"
+    , "    case \"$1\" in"
+    , "      --make) make=yes ;;"
+    , "      -jsem*) jobs=semaphore ;;"
+    , "      -j | -j[0-9]*)"
+    , "        case $jobs in"
+    , "          semaphore | overridden) jobs=overridden ;;"
+    , "          *) jobs=threads ;;"
+    , "        esac ;;"
+    , "    esac"
+    , "  }"
+    , "  for a in \"$@\"; do"
+    , "    case \"$a\" in"
+    , "      @*) while IFS= read -r line; do look \"$line\"; done < \"${a#@}\" ;;"
+    , "      *) look \"$a\" ;;"
+    , "    esac"
+    , "  done"
+    , "  if [ -n \"$make\" ]; then echo $jobs >> \"$CABAL_TUNE_STATS.jobs\"; fi"
     , "  exec " ++ quote ghc ++ " \"$@\" +RTS $CABAL_TUNE_RTS \\"
     , "    \"-t$(mktemp \"$CABAL_TUNE_STATS/XXXXXXXX\")\" --machine-readable -RTS"
     , "else"

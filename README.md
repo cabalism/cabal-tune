@@ -60,6 +60,16 @@ compiles at once.
    first builds, or more than 2% of their time. It recommends the smallest
    area that builds within that margin of the fastest.
 
+5. Looks at what cabal hands each GHC and at the warnings of both, and says
+   so when a build that asks for parallel compilation doesn't get it:
+   - with `-jN` alone, GHC compiles one module at a time;
+   - with `--semaphore` and `-jN` in `ghc-options`, the semaphore is ignored;
+   - with a cabal and a GHC that speak different versions of the semaphore
+     protocol, the semaphore is refused and GHC compiles one module at a
+     time.
+
+   The section on jobs below has the timings for each.
+
 The setting it recommends goes in `cabal.project.local`, or under
 `program-default-options` in cabal's configuration file to apply to every
 project. Neither changes the identity of packages in cabal's store. Don't use
