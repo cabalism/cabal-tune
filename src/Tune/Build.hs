@@ -30,7 +30,7 @@ import System.Directory
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.IO (IOMode (WriteMode), withFile)
+import System.IO (IOMode (WriteMode), readFile', withFile)
 import System.Process
   ( CreateProcess (env, std_err, std_out)
   , StdStream (UseHandle)
@@ -121,7 +121,7 @@ findCompiler cabal work args = \case
     if code /= ExitSuccess || not planned
       then pure . Left $ "can't plan the build:\n" ++ out ++ err
       else do
-        plan <- readFile planFile
+        plan <- readFile' planFile
         case compilerId plan of
           Just ('g' : 'h' : 'c' : '-' : version) -> do
             hint <- cabalPath
@@ -228,7 +228,8 @@ measure setup area = do
           build{std_out = UseHandle h, std_err = UseHandle h}
           (\_ _ _ p -> waitForProcess p)
       end <- getMonotonicTime
-      said <- readFile logFile
+      -- Read it all now: the next build writes the same file.
+      said <- readFile' logFile
       if code /= ExitSuccess
         then pure . Left . ("the build failed:\n" ++) . unlines . lastN 20 . lines $ said
         else do
@@ -240,7 +241,7 @@ measure setup area = do
 readJobs :: FilePath -> IO [GhcJobs]
 readJobs file = do
   there <- doesFileExist file
-  if there then mapMaybe parse . lines <$> readFile file else pure []
+  if there then mapMaybe parse . lines <$> readFile' file else pure []
   where
     parse = \case
       "serial" -> Just OneAtATime
