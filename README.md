@@ -160,6 +160,15 @@ and `-O0`, the mean of two builds:
 | 3.18.2.0 | 63.3 s | 63.5 s | 32.5 s | 63.9 s | 27.2 s |
 | master | 64.4 s | 64.2 s | 32.7 s | 65.1 s | 27.3 s |
 
+Each cabal building the source of its own release, otherwise the same. The
+sources differ, so compare along a row and not down a column:
+
+| cabal and source | alone | `--semaphore` | `-j8` in `ghc-options` | `--semaphore`, `-A64m` | `-j8`, `-A64m` |
+|---|---|---|---|---|---|
+| 3.14.2.0 | 72.1 s | 44.4 s | 39.4 s | 39.3 s | 33.8 s |
+| 3.16.1.0 | 73.0 s | 45.4 s | 40.4 s | 40.1 s | 35.1 s |
+| 3.18.2.0 | 69.4 s | 69.4 s | 36.2 s | 69.8 s | 30.4 s |
+
 - `-jN` in `ghc-options` works the same with every cabal, and a larger area
   gains about 5 s on each.
 - With cabal 3.18 and this GHC, adding `--semaphore` does nothing, and adding
@@ -203,3 +212,6 @@ count of what GHC allocates between collections on the builds above agree:
 - It tunes `-A` only. Other runtime settings, and the number of jobs, are left
   as given.
 - The answer is for one machine, one compiler and one set of build options.
+- Tried with cabal 3.2 to 3.18 and GHC 8.10 to 9.14, on small packages. It
+  needs a POSIX shell for the script that stands in for the compiler, so not
+  Windows as it stands.
