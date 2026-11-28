@@ -115,7 +115,8 @@ and 42.1 s with the semaphore alone.
 
 Two builds, GHC 10.0, 24 cores. The first is the cabal repository as above, a
 chain of a few large packages at `-O0`, the mean of two builds. The second is
-133 packages from Hackage built into an empty store, one build each.
+133 packages from Hackage built into an empty store, one to three builds
+each.
 
 | Few large packages | `-j8` | `-j24` | `-j8`, `-A64m` | `-j24`, `-A64m` |
 |---|---|---|---|---|
@@ -125,16 +126,17 @@ chain of a few large packages at `-O0`, the mean of two builds. The second is
 
 | Many small packages | `-j8` | `-j24` | `-j8`, `-A64m` | `-j24`, `-A64m` |
 |---|---|---|---|---|
-| alone | 148.5 s | 143.6 s | 137.1 s | 136.1 s |
-| `--semaphore` | 125.4 s | 115.0 s | 100.3 s | 95.9 s |
-| `-jN` in `ghc-options` | 110.1 s | 120.4 s | 83.4 s | 78.7 s |
+| alone | 140.2 s | 134.6 s | 132.7 s | 130.5 s |
+| `--semaphore` | 118.6 s | 110.3 s | 101.1 s | 94.3 s |
+| `-jN` in `ghc-options` | 105.6 s | 109.7 s | 79.4 s | 75.3 s |
 
 - Either way of compiling in parallel beats `-jN` alone, by a lot.
 - A larger area is worth more than the choice between the two: 6 s of 36 on
-  the first build and 30 to 40 s of 110 to 120 on the second.
-- GHC's own threads are faster than the semaphore in every case but one, the
-  second build at `-j24` with the area as configured. There 24 GHCs with 24
-  threads each spend twice the time collecting garbage.
+  the first build and 16 to 34 s of 106 to 119 on the second.
+- GHC's own threads are as fast as the semaphore or faster. The two tie on
+  the second build at `-j24` with the area as configured, where 24 GHCs with
+  24 threads each make twice as many collections. With `-A64m` GHC's own
+  threads are ahead by about 20 s.
 - The semaphore keeps to N jobs. GHC's own threads don't, and with `-A64m`
   and 24 threads one GHC process held 2.1 GB. On a machine with fewer cores
   or less memory than this one the semaphore may be the better choice.
