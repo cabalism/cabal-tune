@@ -9,6 +9,7 @@ module Tune.Report
   , table
   , verdict
   , stanza
+  , configFile
   , notes
   ) where
 
@@ -141,9 +142,10 @@ table rows = vcat . map (text . trimEnd . unwords) . pad $ header : map cells ro
         widths = map (maximum . map length) . transpose $ table'
     trimEnd = reverse . dropWhile (== ' ') . reverse
 
--- | Which area to use, and what it costs.
-verdict :: Row -> [Row] -> Doc
-verdict base rows = case rowArea chosen of
+-- | Which area to use, and what it costs. The settings are shown, or if
+-- they were written to a file, how to import it.
+verdict :: Maybe FilePath -> Row -> [Row] -> Doc
+verdict written base rows = case rowArea chosen of
   AsConfigured ->
     vcat
       [ text "No larger allocation area built faster by more than"
@@ -171,13 +173,27 @@ verdict base rows = case rowArea chosen of
           ]
       , larger
       , text ""
-      , text "To use it for this project on this machine, add to cabal.project.local:"
+      , use area
       , text ""
-      , nest 2 $ stanza area
+      , text "cabal takes up a change to these options only when it next configures"
+      , text "the packages, so run cabal clean first to see the effect."
       ]
   where
     chosen = choose base rows
     noise = margin base
+    use area = case written of
+      Nothing ->
+        vcat
+          [ text "To use it for this project on this machine, add to cabal.project.local:"
+          , text ""
+          , nest 2 $ stanza area
+          ]
+      Just file ->
+        vcat
+          [ text "Wrote" <+> (text file <> text ". To use it, add to cabal.project.local:")
+          , text ""
+          , nest 2 $ text "import:" <+> text file
+          ]
     larger
       | any ((> seconds chosen - noise) . seconds) after =
           text "Larger areas were no faster by more than"
@@ -191,6 +207,15 @@ stanza :: Area -> Doc
 stanza area =
   text "program-options"
     $$ nest 2 (text "ghc-options: +RTS" <+> text (areaFlag area) <+> text "-RTS")
+
+-- | A file of the settings, for a project file to import.
+configFile :: Area -> Doc
+configFile area =
+  vcat
+    [ text "-- Written by cabal-tune. Settings for this project on this machine."
+    , text "-- Import it from cabal.project.local, and leave it out of version control."
+    , stanza area
+    ]
 
 -- | Warnings about how the build ran GHC, each a way of asking for a
 -- parallel build and getting less than was asked for.

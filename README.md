@@ -44,6 +44,9 @@ compiles at once.
   the same.
 - `--work-dir DIR`: where to build. The default is `dist-newstyle/tune` in the
   project.
+- `--write` or `--write=FILE`: with `--search`, write the settings to a file
+  in the project's directory, `cabal.tune.config` unless named, and say how
+  to import it. Without this option the settings are printed.
 
 ## What it does
 
@@ -75,6 +78,23 @@ The setting it recommends goes in `cabal.project.local`, or under
 project. Neither changes the identity of packages in cabal's store. Don't use
 the `GHCRTS` environment variable: it applies to every Haskell program you
 run.
+
+The tool doesn't write to the project's own files. With `--write` it writes a
+file of its own, to be imported with a line in `cabal.project.local`:
+
+```
+import: cabal.tune.config
+```
+
+The settings are for one machine, so keep the file out of version control and
+the import out of `cabal.project`, where a missing file is an error for
+everyone else. Imports need cabal 3.8 or later.
+
+A changed setting has no effect in a build directory that cabal has already
+configured. cabal leaves `-j` and runtime options out of what it compares
+when deciding whether to configure a package again, which is why they don't
+change package identities, and it goes on using the values from last time.
+Run `cabal clean` after adding, changing or removing them.
 
 ## What to expect
 

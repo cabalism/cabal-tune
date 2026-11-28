@@ -23,7 +23,7 @@ import Tune.Build
   , measure
   , prepare
   )
-import Tune.Report (Row (..), diagnosis, margin, mean, notes, table, verdict)
+import Tune.Report (Row (..), choose, configFile, diagnosis, margin, mean, notes, table, verdict)
 
 data Opts = Opts
   { optSearch :: Bool
@@ -31,6 +31,7 @@ data Opts = Opts
   , optSizes :: Maybe [Int]
   , optGhc :: Maybe FilePath
   , optWork :: Maybe FilePath
+  , optWrite :: Maybe FilePath
   , optArgs :: [String]
   }
 
@@ -51,6 +52,9 @@ usage =
     , "  --with-ghc GHC   the compiler, if the one the project builds with"
     , "                   can't be found"
     , "  --work-dir DIR   where to build (default dist-newstyle/tune)"
+    , "  --write[=FILE]   with --search, write the settings to a file to import"
+    , "                   from cabal.project.local (default cabal.tune.config)"
+    , "                   and don't print them"
     , ""
     , "Everything from the first argument that isn't one of these options is"
     , "passed to cabal build, so give the targets and the options you build"
@@ -58,7 +62,7 @@ usage =
     ]
 
 options :: [String] -> Either String Opts
-options = go (Opts False Nothing Nothing Nothing Nothing [])
+options = go (Opts False Nothing Nothing Nothing Nothing Nothing [])
   where
     go o = \case
       "--search" : rest -> go o{optSearch = True} rest
@@ -73,6 +77,12 @@ options = go (Opts False Nothing Nothing Nothing Nothing [])
         | otherwise -> Left $ "--sizes wants megabytes such as 16,32,64, not " ++ s
       "--with-ghc" : g : rest -> go o{optGhc = Just g} rest
       "--work-dir" : d : rest -> go o{optWork = Just d} rest
+      "--write" : rest -> go o{optWrite = Just "cabal.tune.config"} rest
+      arg : rest
+        | Just file <- stripPrefix "--write=" arg ->
+            if null file
+              then Left "--write= wants a file name"
+              else go o{optWrite = Just file} rest
       ["--help"] -> Left usage
       "--" : rest -> Right o{optArgs = rest}
       rest -> Right o{optArgs = rest}
@@ -144,11 +154,18 @@ main = do
       rows <- case optSizes opts of
         Just sizes -> traverse (row setup runs . Megabytes) sizes
         Nothing -> climb setup runs base [16, 32, 64, 128, 256]
+      -- Only when there is a setting to recommend. The file goes in the
+      -- project's directory, so that the import can name it as it is.
+      written <- case (optWrite opts, rowArea $ choose base rows) of
+        (Just file, area@(Megabytes _)) -> do
+          writeFile (root </> file) . (++ "\n") . render $ configFile area
+          pure $ Just file
+        _ -> pure Nothing
       putStrLn . render . vcat $
         [ text ""
         , table (base : rows)
         , text ""
-        , verdict base rows
+        , verdict written base rows
         , note
         ]
     else putStrLn . render . vcat $ [text "", diagnosis base, note]
