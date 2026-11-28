@@ -12,7 +12,7 @@ module Tune.Build
 
 import Control.Monad (unless, when)
 import Data.Char (isSpace)
-import Data.List (isInfixOf, isPrefixOf, stripPrefix)
+import Data.List (isInfixOf, isPrefixOf, stripPrefix, tails)
 import Data.Maybe (listToMaybe, mapMaybe)
 import GHC.Clock (getMonotonicTime)
 import System.Directory
@@ -73,31 +73,92 @@ data Run = Run
   }
   deriving (Show)
 
--- | Ask cabal which compiler the project builds with.
-findCompiler :: FilePath -> Maybe FilePath -> IO (Either String FilePath)
-findCompiler cabal given = do
-  (code, out, err) <-
-    readProcessWithExitCode
-      cabal
-      (["path", "--compiler-info", "-v0"] ++ maybe [] (\g -> ["-w", g]) given)
-      ""
-  let path =
-        listToMaybe
-          . mapMaybe (fmap (dropWhile isSpace) . stripPrefix "compiler-path:")
-          . lines
-          $ out
-  case (code, path) of
-    (ExitSuccess, Just p) ->
-      maybe (Left $ "can't find the compiler " ++ p) Right <$> resolve p
-    _ ->
-      pure . Left . unlines $
-        [ "can't ask cabal for the compiler (cabal path --compiler-info):"
-        , err
-        ]
+-- | The project's compiler: the one given, or else the one named in the
+-- plan that a dry run of the build writes. Every cabal that has @build@
+-- writes that plan, but it gives only the version, so we look for that
+-- version where @cabal path@ says the compiler is, if this cabal has the
+-- command, and then on the @PATH@.
+findCompiler
+  :: FilePath
+  -- ^ cabal
+  -> FilePath
+  -- ^ our work directory
+  -> [String]
+  -- ^ arguments for @cabal build@
+  -> Maybe FilePath
+  -> IO (Either String FilePath)
+findCompiler cabal work args = \case
+  Just given ->
+    maybe (Left $ "can't find the compiler " ++ given) Right <$> resolve given
+  Nothing -> do
+    let dir = work </> "build"
+        planFile = dir </> "cache" </> "plan.json"
+    (code, out, err) <-
+      readProcessWithExitCode
+        cabal
+        (["build", "--dry-run", "-v0", "--builddir=" ++ dir] ++ args)
+        ""
+    planned <- doesFileExist planFile
+    if code /= ExitSuccess || not planned
+      then pure . Left $ "can't plan the build:\n" ++ out ++ err
+      else do
+        plan <- readFile planFile
+        case compilerId plan of
+          Just ('g' : 'h' : 'c' : '-' : version) -> do
+            hint <- cabalPath
+            maybe (Left $ missing version) Right
+              <$> firstJustM
+                (matching version)
+                (maybe id (:) hint ["ghc-" ++ version, "ghc"])
+          Just other ->
+            pure . Left $ "the project builds with " ++ other ++ ", not GHC"
+          Nothing ->
+            pure . Left $ "no compiler named in " ++ planFile
   where
     resolve p
       | '/' `elem` p = (\there -> if there then Just p else Nothing) <$> doesFileExist p
       | otherwise = findExecutable p
+    -- Where cabal says the compiler is. It doesn't see the arguments for
+    -- the build, so this is checked against the plan like the others.
+    cabalPath = do
+      (code, out, _) <-
+        readProcessWithExitCode cabal ["path", "--compiler-info", "-v0"] ""
+      pure $
+        if code == ExitSuccess
+          then
+            listToMaybe
+              . mapMaybe (fmap (dropWhile isSpace) . stripPrefix "compiler-path:")
+              . lines
+              $ out
+          else Nothing
+    matching version name =
+      resolve name >>= \case
+        Nothing -> pure Nothing
+        Just path -> do
+          (code, out, _) <- readProcessWithExitCode path ["--numeric-version"] ""
+          pure $
+            if code == ExitSuccess && filter (not . isSpace) out == version
+              then Just path
+              else Nothing
+    missing version =
+      "the project builds with GHC "
+        ++ version
+        ++ ", but I can't find it: not from cabal path, nor as ghc-"
+        ++ version
+        ++ " or ghc on the PATH; say where it is with --with-ghc"
+
+-- | The value of the @compiler-id@ field of a @plan.json@.
+compilerId :: String -> Maybe String
+compilerId =
+  fmap (takeWhile (/= '"'))
+    . listToMaybe
+    . mapMaybe (stripPrefix "\"compiler-id\":\"")
+    . tails
+    . filter (not . isSpace)
+
+firstJustM :: Monad m => (a -> m (Maybe b)) -> [a] -> m (Maybe b)
+firstJustM _ [] = pure Nothing
+firstJustM f (x : xs) = f x >>= maybe (firstJustM f xs) (pure . Just)
 
 -- | Write the wrapper scripts, and build anything from outside the project
 -- that isn't built yet so that it isn't timed.

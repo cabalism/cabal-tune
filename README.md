@@ -39,16 +39,19 @@ compiles at once.
 - `--sizes A,B,...`: the areas to try, in megabytes, smallest first. All of
   them are tried. Without this option the areas are 16, 32, 64, 128 and 256,
   stopping once two in a row are no faster than an area that was.
-- `--with-ghc GHC`: the compiler, if `cabal path --compiler-info` can't say
-  which the project uses.
+- `--with-ghc GHC`: the compiler, if the tool can't find the one the project
+  builds with. cabal's own `-w` and `--with-compiler` among its arguments do
+  the same.
 - `--work-dir DIR`: where to build. The default is `dist-newstyle/tune` in the
   project.
 
 ## What it does
 
-1. Asks cabal for the project's compiler, and writes a script that runs it
-   with the area under test and has each compiler process write its runtime
-   statistics to a file of its own.
+1. Plans the build to learn which version of the compiler the project uses,
+   and finds it: where `cabal path` says it is, if this cabal has that
+   command, or else on the `PATH`. Then writes a script that runs it with the
+   area under test and has each compiler process write its runtime statistics
+   to a file of its own.
 2. Builds in a build directory of its own, removed before every build, so the
    project's own build is left alone. Dependencies from outside the project
    are built first and not timed.

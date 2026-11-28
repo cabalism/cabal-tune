@@ -1,7 +1,8 @@
 module Main (main) where
 
 import Control.Monad (replicateM)
-import Data.Maybe (fromMaybe)
+import Data.List (stripPrefix)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import System.Directory
   ( doesFileExist
   , getCurrentDirectory
@@ -47,7 +48,8 @@ usage =
     , "  --sizes A,B,...  areas to try, in megabytes, smallest first, and"
     , "                   try all of them (default 16,32,64,128,256, stopping"
     , "                   after a gain when two in a row are no faster)"
-    , "  --with-ghc GHC   the compiler, if cabal can't say which it uses"
+    , "  --with-ghc GHC   the compiler, if the one the project builds with"
+    , "                   can't be found"
     , "  --work-dir DIR   where to build (default dist-newstyle/tune)"
     , ""
     , "Everything from the first argument that isn't one of these options is"
@@ -74,6 +76,21 @@ options = go (Opts False Nothing Nothing Nothing Nothing [])
       ["--help"] -> Left usage
       "--" : rest -> Right o{optArgs = rest}
       rest -> Right o{optArgs = rest}
+
+-- | Take cabal's option for the compiler out of its arguments.
+withoutCompiler :: [String] -> (Maybe FilePath, [String])
+withoutCompiler = \case
+  [] -> (Nothing, [])
+  flag : ghc : rest
+    | flag `elem` ["-w", "--with-compiler", "--with-ghc"] ->
+        (Just ghc, snd $ withoutCompiler rest)
+  arg : rest
+    | Just ghc <- attached arg -> (Just ghc, snd $ withoutCompiler rest)
+    | otherwise -> (arg :) <$> withoutCompiler rest
+  where
+    attached arg =
+      listToMaybe . filter (not . null) . mapMaybe (`stripPrefix` arg) $
+        ["--with-compiler=", "--with-ghc=", "-w"]
 
 splitOn :: Char -> String -> [String]
 splitOn c s = case break (== c) s of
@@ -102,15 +119,21 @@ main = do
     "tune" : rest -> rest
     rest -> rest
   cabal <- fromMaybe "cabal" <$> lookupEnv "CABAL_EXTERNAL_CABAL_PATH"
-  ghc <- either die pure =<< findCompiler cabal (optGhc opts)
   root <- projectRoot =<< getCurrentDirectory
   work <- makeAbsolute . fromMaybe (root </> "dist-newstyle" </> "tune") . optWork $ opts
+  -- A compiler among cabal's arguments would take the place of our wrapper.
+  let (theirs, rest) = withoutCompiler $ optArgs opts
+      passed = if null rest then ["all"] else rest
+      given = case optGhc opts of
+        Nothing -> theirs
+        ours -> ours
+  ghc <- either die pure =<< findCompiler cabal work passed given
   let setup =
         Setup
           { setupCabal = cabal
           , setupGhc = ghc
           , setupWork = work
-          , setupArgs = if null (optArgs opts) then ["all"] else optArgs opts
+          , setupArgs = passed
           }
       runs = fromMaybe (if optSearch opts then 2 else 1) $ optRuns opts
   either die pure =<< prepare setup
