@@ -86,6 +86,54 @@ falls, but the rest of the compiler slows by nearly as much, and the smaller
 areas are a little slower than none. The share of time spent collecting
 garbage shows what could be gained, not what will be.
 
+## Jobs, the semaphore and GHC's own threads
+
+How much a larger area gains depends on how GHC is asked to compile in
+parallel, and there are three ways to run a build with `-jN`:
+
+- `-jN` alone. cabal builds up to N packages at once, and each GHC compiles
+  one module at a time.
+- `-jN --semaphore`. cabal and every GHC share one pool of N jobs.
+- `-jN` with `-jM` in `ghc-options`. Each GHC has M threads of its own,
+  whatever cabal and the other GHCs are doing, so up to N times M at once.
+
+Don't give both `--semaphore` and `-j` in `ghc-options`. cabal passes GHC the
+semaphore first and the `ghc-options` after, GHC takes the later of the two,
+and the semaphore is ignored without a word. The build then runs as the third
+kind: 38.3 s on the first build below, against 37.9 s without `--semaphore`
+and 42.1 s with the semaphore alone.
+
+Two builds, GHC 10.0, 24 cores. The first is the cabal repository as above, a
+chain of a few large packages at `-O0`, the mean of two builds. The second is
+133 packages from Hackage built into an empty store, one build each.
+
+| Few large packages | `-j8` | `-j24` | `-j8`, `-A64m` | `-j24`, `-A64m` |
+|---|---|---|---|---|
+| alone | 70.4 s | | 70.3 s | |
+| `--semaphore` | 39.9 s | 40.5 s | 34.0 s | 34.0 s |
+| `-jN` in `ghc-options` | 35.6 s | 37.8 s | 29.0 s | 28.9 s |
+
+| Many small packages | `-j8` | `-j24` | `-j8`, `-A64m` | `-j24`, `-A64m` |
+|---|---|---|---|---|
+| alone | 148.5 s | 143.6 s | | |
+| `--semaphore` | 125.4 s | 115.0 s | 100.3 s | 95.9 s |
+| `-jN` in `ghc-options` | 110.1 s | 120.4 s | 83.4 s | 78.7 s |
+
+- Either way of compiling in parallel beats `-jN` alone, by a lot.
+- A larger area is worth more than the choice between the two: 6 s of 36 on
+  the first build and 30 to 40 s of 110 to 120 on the second.
+- GHC's own threads are faster than the semaphore in every case but one, the
+  second build at `-j24` with the area as configured. There 24 GHCs with 24
+  threads each spend twice the time collecting garbage.
+- The semaphore keeps to N jobs. GHC's own threads don't, and with `-A64m`
+  and 24 threads one GHC process held 2.1 GB. On a machine with fewer cores
+  or less memory than this one the semaphore may be the better choice.
+
+To give `-jN` to GHC for dependencies as well as the project's packages, put
+it under `package *` in the project file; `--ghc-options` on the command line
+reaches only the project's own packages. Like the area, it doesn't change the
+identity of packages in cabal's store.
+
 ## Why GHC's own setting falls short
 
 GHC is built to run with `-H`, which sizes the allocation area after every
