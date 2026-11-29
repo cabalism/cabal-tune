@@ -16,6 +16,7 @@ module Tune.Report
   , stanza
   , configFile
   , notes
+  , replSummary
   ) where
 
 import Data.List (sortOn, transpose)
@@ -34,6 +35,7 @@ import Text.PrettyPrint
   )
 import Tune.Build
   ( Area (..)
+  , Code (..)
   , Config (..)
   , GhcJobs (..)
   , Parallel (..)
@@ -300,9 +302,10 @@ verdict written budget base rows
 
 -- | The project settings for a configuration.
 stanza :: Config -> Doc
-stanza (Config Repl parallel area) =
-  hsep $ text "cabal repl" : map (text . ("--repl-options=" ++)) (threads ++ runtime)
+stanza (Config Repl parallel area code) =
+  hsep $ text "cabal repl" : map (text . ("--repl-options=" ++)) (objects ++ threads ++ runtime)
   where
+    objects = ["-fobject-code" | code /= Source]
     threads = case parallel of
       AsGiven -> []
       Semaphore n -> ["-j" ++ show n]
@@ -310,7 +313,7 @@ stanza (Config Repl parallel area) =
     runtime = case area of
       AsConfigured -> []
       Megabytes _ -> ["\"+RTS " ++ areaFlag area ++ " -RTS\""]
-stanza (Config scenario parallel area) = vcat $ cabal ++ program
+stanza (Config scenario parallel area _) = vcat $ cabal ++ program
   where
     cabal = case (scenario, parallel) of
       (Build, Semaphore n) -> [jobs n, text "semaphore: True"]
@@ -410,3 +413,58 @@ notes (Row config runs)
       , "side by side but doesn't make GHC compile in parallel. For that, add"
       , "--semaphore, or -jN to ghc-options."
       ]
+
+-- | The two ways to run the repl side by side: loading from source at
+-- every start, and keeping object code. Each is given the settings its
+-- own search chose.
+replSummary
+  :: Maybe Integer
+  -- ^ the memory allowed
+  -> (Row, [Row])
+  -- ^ from source: as configured, and what was tried
+  -> (Row, [Row])
+  -- ^ the first start with object code, likewise
+  -> [Row]
+  -- ^ later starts with object code
+  -> Doc
+replSummary budget (source, sources) (first, firsts) laters =
+  vcat
+    [ text "Two ways to run the repl:"
+    , text ""
+    , text "1. Loading from source at every start,"
+        <+> text (fixed 1 $ seconds bestSource)
+        <+> text "s each time"
+        <+> (was source bestSource <> text ":")
+    , text ""
+    , nest 5 . stanza $ rowConfig bestSource
+    , text ""
+    , text "2. Keeping object code,"
+        <+> text (fixed 1 $ seconds bestFirst)
+        <+> text "s the first time"
+        <+> was first bestFirst
+        <+> text "and"
+        <+> (text later <> text " s after that:")
+    , text ""
+    , nest 5 . stanza $ rowConfig bestFirst
+    , text ""
+    , agree
+    , text "With object code only the modules edited, and any that then need it,"
+    , text "are compiled again at the next start or :reload, but compiling one takes"
+    , text "longer than loading it from source would."
+    ]
+  where
+    -- What it took as configured, when the settings chosen are others.
+    was base chosen
+      | rowConfig base == rowConfig chosen = empty
+      | otherwise = text ("(" ++ fixed 1 (seconds base)) <+> text "s as configured)"
+    bestSource = choose budget source sources
+    bestFirst = choose budget first firsts
+    later = case laters of
+      [] -> "?"
+      rows -> fixed 1 . minimum . map seconds $ rows
+    settings r = (configParallel $ rowConfig r, configArea $ rowConfig r)
+    agree
+      | settings bestSource == settings bestFirst =
+          text "The same threads and area suit both."
+      | otherwise =
+          text "The two were fastest with different threads or areas, as shown."

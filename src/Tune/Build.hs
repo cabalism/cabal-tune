@@ -3,6 +3,7 @@ module Tune.Build
   ( Setup (..)
   , Area (..)
   , Scenario (..)
+  , Code (..)
   , Parallel (..)
   , Config (..)
   , configLabel
@@ -22,6 +23,7 @@ import Control.Monad (unless, when)
 import Data.Char (isDigit, isSpace)
 import Data.List (isInfixOf, isPrefixOf, stripPrefix, tails)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Traversable (for)
 import GHC.Clock (getMonotonicTime)
 import System.Directory
   ( createDirectoryIfMissing
@@ -29,6 +31,7 @@ import System.Directory
   , doesFileExist
   , findExecutable
   , getPermissions
+  , listDirectory
   , removeDirectoryRecursive
   , removeFile
   , setOwnerExecutable
@@ -36,7 +39,7 @@ import System.Directory
   )
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (IOMode (ReadMode, WriteMode), readFile', withFile)
 import System.Process
   ( CreateProcess (create_group, env, std_err, std_in, std_out)
@@ -91,6 +94,18 @@ data Scenario
     Repl
   deriving (Eq, Show)
 
+-- | How the repl loads the modules of its targets. The others don't have
+-- the choice, and are always 'Source'.
+data Code
+  = -- | From source, into the interpreter, every time it starts.
+    Source
+  | -- | Compiled to object code, by GHCi's @-fobject-code@, with none
+    -- there yet: the first start of a repl kept that way.
+    ObjectsFirst
+  | -- | The same with the object code there already: a later start.
+    ObjectsLater
+  deriving (Eq, Show)
+
 -- | How a build is run in parallel.
 data Parallel
   = -- | As the arguments for cabal and the project say.
@@ -108,11 +123,12 @@ data Config = Config
   { configScenario :: Scenario
   , configParallel :: Parallel
   , configArea :: Area
+  , configCode :: Code
   }
   deriving (Eq, Show)
 
 configLabel :: Config -> String
-configLabel (Config scenario parallel area) = case (scenario, parallel) of
+configLabel (Config scenario parallel area code) = case (scenario, parallel) of
   (Build, AsGiven) -> areaLabel area
   (Haddock, AsGiven) -> case area of
     AsConfigured -> areaLabel area
@@ -121,12 +137,17 @@ configLabel (Config scenario parallel area) = case (scenario, parallel) of
   (Build, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
   (Haddock, Semaphore n) -> "haddock -j" ++ show n ++ with
   (Haddock, Threads n) -> "haddock -j" ++ show n ++ with
-  (Repl, AsGiven) -> case area of
-    AsConfigured -> areaLabel area
-    Megabytes _ -> "repl " ++ areaFlag area
-  (Repl, Semaphore n) -> "repl -j" ++ show n ++ with
-  (Repl, Threads n) -> "repl -j" ++ show n ++ with
+  (Repl, AsGiven) -> case (area, code) of
+    (AsConfigured, Source) -> areaLabel area
+    (AsConfigured, _) -> repl
+    (Megabytes _, _) -> repl ++ " " ++ areaFlag area
+  (Repl, Semaphore n) -> repl ++ " -j" ++ show n ++ with
+  (Repl, Threads n) -> repl ++ " -j" ++ show n ++ with
   where
+    repl = case code of
+      Source -> "repl"
+      ObjectsFirst -> "objects, first"
+      ObjectsLater -> "objects, later"
     with = case area of
       AsConfigured -> ""
       Megabytes _ -> ", " ++ areaFlag area
@@ -297,6 +318,9 @@ prepare scenario setup = do
           Repl -> do
             putStrLn "Starting the repl once first, untimed."
             (first, said, failed) <- cabalRun Repl setup ["-v0"]
+            -- What is compiled now is what the targets depend on. Object
+            -- code that appears later is the repl's own.
+            writeFile (objectsBefore setup) . unlines =<< objectFiles (buildDir setup)
             pure $
               if first == ExitSuccess
                 then Right ()
@@ -304,11 +328,12 @@ prepare scenario setup = do
 
 -- | One clean build, or one run of haddock over what is already built.
 measure :: Setup -> Config -> IO (Either String Run)
-measure given (Config scenario parallel area) = do
+measure given (Config scenario parallel area code) = do
   let setup = given{setupArgs = parallelArgs}
       parallelArgs = case (scenario, parallel) of
         (Build, Semaphore n) -> withoutJobs (setupArgs given) ++ ["-j" ++ show n, "--semaphore"]
         (Build, Threads n) -> withoutJobs (setupArgs given) ++ ["-j" ++ show n]
+        (Repl, _) | code /= Source -> setupArgs given ++ ["--repl-options=-fobject-code"]
         _ -> setupArgs given
       -- Given to GHC last by the script, so that it wins over any other.
       ghcJobs = case (scenario, parallel) of
@@ -326,7 +351,16 @@ measure given (Config scenario parallel area) = do
       forHaddock = if scenario == Haddock then areaFlag area else ""
   case scenario of
     Build -> clean setup
-    _ -> cleanStats setup
+    Haddock -> cleanStats setup
+    Repl -> do
+      cleanStats setup
+      written <- replObjects setup
+      case code of
+        -- Leave what an earlier start wrote, or start once to write it.
+        ObjectsLater -> when (null written) $ do
+          _ <- cabalRun Repl setup ["-v0"]
+          pure ()
+        _ -> mapM_ removeFile written
   createDirectoryIfMissing True $ statsDir setup
   -- Plan first, so that planning isn't timed. The repl is already planned
   -- by its first, untimed start.
@@ -358,7 +392,7 @@ measure given (Config scenario parallel area) = do
       -- What the repl is told once it is ready.
       let quitFile = setupWork setup </> "quit.ghci"
       writeFile quitFile quit
-      (code, peak) <- withFile logFile WriteMode $ \h -> withFile quitFile ReadMode $ \input ->
+      (exit, peak) <- withFile logFile WriteMode $ \h -> withFile quitFile ReadMode $ \input ->
         withCreateProcess
           build
             { std_out = UseHandle h
@@ -376,7 +410,7 @@ measure given (Config scenario parallel area) = do
       end <- getMonotonicTime
       -- Read it all now: the next build writes the same file.
       said <- readFile' logFile
-      if code /= ExitSuccess
+      if exit /= ExitSuccess
         then pure . Left . ("the build failed:\n" ++) . unlines . lastN 20 . lines $ said
         else do
           stats <- readStatsDir $ statsDir setup
@@ -437,6 +471,30 @@ cabalRun scenario setup extra =
 
 quit :: String
 quit = ":quit\n"
+
+-- | The object code the repl has written for its targets: what is in the
+-- build directory now that wasn't there after the first start.
+replObjects :: Setup -> IO [FilePath]
+replObjects setup = do
+  listed <- doesFileExist $ objectsBefore setup
+  before <- if listed then lines <$> readFile' (objectsBefore setup) else pure []
+  filter (`notElem` before) <$> objectFiles (buildDir setup)
+
+objectsBefore :: Setup -> FilePath
+objectsBefore setup = setupWork setup </> "objects.before"
+
+-- | The object and interface files under a directory.
+objectFiles :: FilePath -> IO [FilePath]
+objectFiles dir = do
+  there <- doesDirectoryExist dir
+  entries <- if there then listDirectory dir else pure []
+  fmap concat . for entries $ \entry -> do
+    let path = dir </> entry
+    isDir <- doesDirectoryExist path
+    if
+      | isDir -> objectFiles path
+      | any (`isPrefixOf` takeExtension entry) [".o", ".hi", ".dyn_o", ".dyn_hi"] -> pure [path]
+      | otherwise -> pure []
 
 -- | Remove the last build and its statistics.
 clean :: Setup -> IO ()

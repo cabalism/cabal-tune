@@ -196,51 +196,66 @@ other packages again.
 
 ## Repl
 
-When GHCi has to load a target's modules from source, threads and a larger
-area start it in less than half the time.
+There are two ways to run the repl, and the tool times both.
+
+- Loading the targets' modules from source at every start. This is what
+  `cabal repl` does, and `cabal build` beforehand doesn't change it: GHCi
+  doesn't use the object code a build leaves.
+- Keeping object code that GHCi writes for itself, with
+  `--repl-options=-fobject-code`. The first start compiles every module and
+  is slower. Later starts load the object code and are much faster, and
+  after an edit only what has to be is compiled again, though compiling a
+  module takes longer than loading it from source.
+
+Which suits depends on how you work, so the tool gives a command line for
+each. Threads for GHCi and a larger area help both.
 
 ```
 $ cabal-tune --repl --search -O0 Cabal-syntax
-Starting the repl once first, untimed.
-as configured: 5.5 s 5.5 s
-repl -j8, -A64m: 2.4 s 2.4 s
-repl -j8, -A32m: 2.4 s 2.4 s
-repl -j8, -A128m: 2.4 s 2.4 s
-repl -j8, -A16m: 2.8 s 2.8 s
-repl -j4, -A32m: 2.6 s 2.5 s
-as configured: 5.5 s
+...
+settings                     time (s)    GC (s)   GC share   largest process   most at once
+as configured                5.5-5.7     1.5      30%        398 MB            680 MB
+repl -j8, -A64m              2.4         0.2      12%        906 MB            1.2 GB
+repl -j8, -A32m              2.4         0.3      18%        776 MB            1.0 GB
+repl -j8, -A128m             2.4         0.1      8%         1.4 GB            1.6 GB
+repl -j8, -A16m              2.8         0.7      34%        584 MB            865 MB
+repl -j4, -A32m              2.6-2.8     0.5      24%        624 MB            904 MB
+objects, first               12.4-12.5   1.8      15%        326 MB            608 MB
+objects, first -j8, -A64m    4.7         0.3      7%         942 MB            1.2 GB
+objects, first -j8, -A32m    4.7         0.4      10%        707 MB            999 MB
+objects, first -j8, -A128m   4.7         0.2      5%         1.4 GB            1.7 GB
+objects, first -j8, -A16m    5.1-5.3     1.0      21%        542 MB            861 MB
+objects, first -j4, -A32m    5.3         0.6      12%        535 MB            829 MB
+objects, later               0.9         0.2      51%        105 MB            336 MB
+objects, later -j8, -A32m    0.9         0.0      20%        325 MB            202 MB
 
-Use repl -j8, -A32m:
-  2.4 s against 5.5 s as configured, 57% faster.
-  The largest process grows from 397 MB to 776 MB.
-  The most memory held at once goes from 679 MB to 1.0 GB.
+Two ways to run the repl:
 
-To use it, start the repl with:
-  cabal repl --repl-options=-j8 --repl-options="+RTS -A32m -RTS"
+1. Loading from source at every start, 2.4 s each time (5.6 s as configured):
+     cabal repl --repl-options=-j8 --repl-options="+RTS -A32m -RTS"
+
+2. Keeping object code, 4.7 s the first time (12.5 s as configured) and 0.9 s after that:
+     cabal repl --repl-options=-fobject-code --repl-options=-j8 --repl-options="+RTS -A32m -RTS"
+
+The same threads and area suit both.
 ```
 
 It starts `cabal repl` on the targets, tells it to quit as soon as it is
 ready, and times that. Everything the targets depend on is built by a first
-start that isn't timed. The search tries eight threads for GHCi with a 64 MB
-area, then the areas either side, then four threads.
+start that isn't timed. Each search tries eight threads for GHCi with a 64 MB
+area, then the areas either side, then four threads. Before a first start
+with object code, and before any start from source, the tool removes the
+object code the repl has written. Without `--search` it times the three
+cases as configured.
 
-What this measures, and what it leaves out:
+`:reload` after an edit to one module took under 0.1 s by hand from source,
+with nothing to tune, and isn't timed.
 
-- The targets' own modules are loaded from source every time. That is what
-  `cabal repl` does ordinarily, and `cabal build` beforehand doesn't change
-  it: GHCi doesn't use the object code a build leaves. The same library
-  started in 5.5 s before a build and after one.
-- Object code that GHCi writes for itself is another matter, and a bigger
-  gain than any setting here. With `--repl-options=-fobject-code` the first
-  start compiles every module, 12.4 s for that library, or 4.4 s with eight
-  threads and a 64 MB area. Later starts then load the object code in 0.8 s,
-  with or without the option, and after an edit only the changed modules are
-  compiled again. The tool doesn't time this.
-- `:reload` after an edit to one module took under 0.1 s by hand, with
-  nothing to tune, and isn't timed.
+The memory held at once is sampled five times a second, so for a start of
+under a second it can read low.
 
-A project file has no setting for the repl alone, so the tool gives a command
-line and `--write` writes nothing for it. But options for GHC in a project
+A project file has no setting for the repl alone, so the tool gives command
+lines and `--write` writes nothing for it. But options for GHC in a project
 file reach the repl as well as the build. If the settings from a search of
 the build are in `ghc-options` there, the repl already has those, and they
 are usually close to what a search of the repl finds.

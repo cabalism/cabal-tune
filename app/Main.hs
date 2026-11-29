@@ -2,7 +2,7 @@ module Main (main) where
 
 import Control.Monad (replicateM)
 import Data.Char (isDigit, toLower)
-import Data.List (stripPrefix)
+import Data.List (nub, stripPrefix)
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
 import GHC.Conc (getNumProcessors)
 import System.Directory
@@ -18,6 +18,7 @@ import Text.PrettyPrint (Doc, empty, render, text, vcat)
 import Text.Read (readMaybe)
 import Tune.Build
   ( Area (..)
+  , Code (..)
   , Config (..)
   , Parallel (..)
   , Run (..)
@@ -39,6 +40,7 @@ import Tune.Report
   , margin
   , notes
   , peak
+  , replSummary
   , rowArea
   , seconds
   , table
@@ -228,15 +230,29 @@ main = do
       budget = optMemory opts
       -- Haddock and the repl take seconds, where one run tells too little.
       runs = fromMaybe (if scenario == Build then 1 else 2) $ optRuns opts
-      asGiven = Config scenario AsGiven AsConfigured
+      asGiven = Config scenario AsGiven AsConfigured Source
   either die pure =<< prepare scenario setup
   case optSearch opts of
     Diagnose -> do
       base <- row setup runs asGiven
-      putStrLn . render . vcat $ [text "", diagnosis base, notes base]
+      objects <- case scenario of
+        Repl -> do
+          first <- row setup 1 asGiven{configCode = ObjectsFirst}
+          later <- row setup runs asGiven{configCode = ObjectsLater}
+          pure . vcat . map text $
+            [ ""
+            , "Keeping object code, with --repl-options=-fobject-code, the first start"
+            , "took "
+                ++ show1 (seconds first)
+                ++ " s and later starts "
+                ++ show1 (seconds later)
+                ++ " s."
+            ]
+        _ -> pure empty
+      putStrLn . render . vcat $ [text "", diagnosis base, objects, notes base]
     SearchArea -> do
       base <- row setup (fromMaybe 2 $ optRuns opts) asGiven
-      let area = Config scenario AsGiven . Megabytes
+      let area megabytes = asGiven{configArea = Megabytes megabytes}
       rows <- case optSizes opts of
         Just sizes -> traverse (row setup runs . area) sizes
         Nothing -> climb setup runs base [16, 32, 64, 128, 256]
@@ -245,13 +261,31 @@ main = do
       before <- row setup runs asGiven
       rows <- case scenario of
         Build -> explore setup runs budget before
-        Haddock -> exploreThreads Haddock 4 8 setup runs budget before
-        Repl -> exploreThreads Repl 8 4 setup runs budget before
+        Haddock -> exploreThreads 4 8 setup runs budget before
+        Repl -> exploreThreads 8 4 setup runs budget before
       -- The first build again, last, to see whether the machine has kept
       -- its speed. The gap between the two also widens the margin.
       after <- row setup 1 asGiven
       let base = before{rowRuns = rowRuns before ++ rowRuns after}
-      report opts root budget base rows $ drift before after
+      case scenario of
+        Repl -> do
+          -- The same again for a repl that keeps object code: its first
+          -- start, searched, and then later starts with what that chose.
+          first <- row setup runs asGiven{configCode = ObjectsFirst}
+          firsts <- exploreThreads 8 4 setup runs budget first
+          let chosen = rowConfig $ choose budget first firsts
+          laters <-
+            traverse (row setup runs)
+              . nub
+              $ [asGiven{configCode = ObjectsLater}, chosen{configCode = ObjectsLater}]
+          putStrLn . render . vcat $
+            [ text ""
+            , table $ base : rows ++ first : firsts ++ laters
+            , text ""
+            , replSummary budget (base, rows) (first, firsts) laters
+            , drift before after
+            ]
+        _ -> report opts root budget base rows $ drift before after
 
 -- | Say what the search found, and write the settings if asked to.
 report :: Opts -> FilePath -> Maybe Integer -> Row -> [Row] -> Doc -> IO ()
@@ -368,15 +402,15 @@ explore setup runs budget base = do
   let first = max 1 $ min 8 cores
       try = attempt setup runs
       noise = margin base
-  threads <- try $ Config Build (Threads first) (Megabytes 64)
-  semaphore <- try $ Config Build (Semaphore first) (Megabytes 64)
+  threads <- try $ Config Build (Threads first) (Megabytes 64) Source
+  semaphore <- try $ Config Build (Semaphore first) (Megabytes 64) Source
   case pick noise threads semaphore of
     Nothing -> pure []
     Just start -> do
       let mode = case configParallel $ rowConfig start of
             Semaphore _ -> Semaphore
             _ -> Threads
-          with n = Config Build (mode n) . Megabytes
+          with n megabytes = Config Build (mode n) (Megabytes megabytes) Source
       -- Step 2.
       half <- try $ with first 32
       double <- try $ with first 128
@@ -392,7 +426,7 @@ explore setup runs budget base = do
       -- Step 3, unless nothing so far fits, when more jobs won't either.
       more <-
         if cores > first && fitting && rowConfig settled /= rowConfig base
-          then try $ Config Build (mode cores) (rowArea settled)
+          then try $ Config Build (mode cores) (rowArea settled) Source
           else pure Nothing
       let tried = catMaybes [threads, semaphore] ++ drop 1 areas ++ catMaybes [more]
       -- Step 4, from whichever held the least.
@@ -429,13 +463,15 @@ explore setup runs budget base = do
 --    repl needed eight, so each starts at its own and tries the other's.
 -- 4. If everything so far holds more memory than allowed, smaller areas
 --    and then fewer threads until something fits.
-exploreThreads :: Scenario -> Int -> Int -> Setup -> Int -> Maybe Integer -> Row -> IO [Row]
-exploreThreads scenario usual other setup runs budget base = do
+exploreThreads :: Int -> Int -> Setup -> Int -> Maybe Integer -> Row -> IO [Row]
+exploreThreads usual other setup runs budget base = do
   cores <- getNumProcessors
   let first = max 1 $ min usual cores
       try = attempt setup runs
       noise = margin base
-      with n = Config scenario (Threads n) . Megabytes
+      -- What is run, and for the repl how it loads modules, as the first.
+      given = rowConfig base
+      with n megabytes = given{configParallel = Threads n, configArea = Megabytes megabytes}
   started <- try $ with first 64
   case started of
     Nothing -> pure []
@@ -453,7 +489,7 @@ exploreThreads scenario usual other setup runs budget base = do
           fitting = any (fits budget) areas
       more <-
         if cores >= other && other /= first && fitting && rowConfig settled /= rowConfig base
-          then try $ Config scenario (Threads other) (rowArea settled)
+          then try given{configParallel = Threads other, configArea = rowArea settled}
           else pure Nothing
       let tried = areas ++ catMaybes [more]
       smaller <-
@@ -475,7 +511,7 @@ shrink
   -> [Config]
   -> Config
   -> IO [Row]
-shrink try budget done (Config scenario parallel area) = go $ filter (`notElem` done) candidates
+shrink try budget done config@(Config _ parallel area _) = go $ filter (`notElem` done) candidates
   where
     go [] = pure []
     go (c : cs) = do
@@ -486,8 +522,8 @@ shrink try budget done (Config scenario parallel area) = go $ filter (`notElem` 
           | otherwise -> (r :) <$> go cs
         Nothing -> go cs
     candidates =
-      [Config scenario parallel a | a <- smallerAreas]
-        ++ [Config scenario (mode n) AsConfigured | n <- fewerJobs]
+      [config{configArea = a} | a <- smallerAreas]
+        ++ [config{configParallel = mode n, configArea = AsConfigured} | n <- fewerJobs]
     smallerAreas = case area of
       Megabytes now -> [Megabytes a | a <- [32, 16], a < now] ++ [AsConfigured]
       AsConfigured -> []
