@@ -78,6 +78,8 @@ usage =
     , ""
     , "  --haddock         time cabal haddock in place of cabal build, and"
     , "                    with a search try threads and areas for haddock"
+    , "  --repl            time cabal repl starting, and with a search try"
+    , "                    threads and areas for GHCi"
     , "  --search          try other numbers of jobs, GHC compiling in parallel"
     , "                    by cabal's semaphore or with threads of its own, and"
     , "                    larger allocation areas (GHC's -A setting)"
@@ -86,7 +88,7 @@ usage =
     , "  --max-memory SIZE leave out settings that hold more than this at once,"
     , "                    such as 8g or 6000m"
     , "  --runs N          builds per setting (default 1, or 2 for the first"
-    , "                    of --search-area)"
+    , "                    of --search-area and with --haddock and --repl)"
     , "  --sizes A,B,...   with --search-area, the areas to try, in megabytes,"
     , "                    smallest first, and try all of them (default"
     , "                    16,32,64,128,256, stopping after a gain when two in"
@@ -109,6 +111,7 @@ options = go (Opts Diagnose Build Nothing Nothing Nothing Nothing Nothing Nothin
   where
     go o = \case
       "--haddock" : rest -> go o{optScenario = Haddock} rest
+      "--repl" : rest -> go o{optScenario = Repl} rest
       "--search" : rest -> go o{optSearch = SearchAll} rest
       "--search-area" : rest -> go o{optSearch = SearchArea} rest
       "--max-memory" : m : rest
@@ -203,15 +206,17 @@ main = do
   -- A compiler among cabal's arguments would take the place of our wrapper.
   let (theirs, others) = withoutCompiler $ optArgs opts
       (theirHaddock, rest) = withoutHaddock others
-      passed = if null rest then ["all"] else rest
       scenario = optScenario opts
+      -- The repl takes one target unless told otherwise, so leave it to
+      -- cabal to pick the package of this directory.
+      passed = if null rest && scenario /= Repl then ["all"] else rest
       given = case optGhc opts of
         Nothing -> theirs
         ours -> ours
   ghc <- either die pure =<< findCompiler cabal work passed given
   haddock <- case scenario of
-    Build -> pure Nothing
     Haddock -> fmap Just . either die pure =<< findHaddock ghc theirHaddock
+    _ -> pure Nothing
   let setup =
         Setup
           { setupCabal = cabal
@@ -221,7 +226,8 @@ main = do
           , setupArgs = passed
           }
       budget = optMemory opts
-      runs = fromMaybe 1 $ optRuns opts
+      -- Haddock and the repl take seconds, where one run tells too little.
+      runs = fromMaybe (if scenario == Build then 1 else 2) $ optRuns opts
       asGiven = Config scenario AsGiven AsConfigured
   either die pure =<< prepare scenario setup
   case optSearch opts of
@@ -239,7 +245,8 @@ main = do
       before <- row setup runs asGiven
       rows <- case scenario of
         Build -> explore setup runs budget before
-        Haddock -> exploreHaddock setup runs budget before
+        Haddock -> exploreThreads Haddock 4 8 setup runs budget before
+        Repl -> exploreThreads Repl 8 4 setup runs budget before
       -- The first build again, last, to see whether the machine has kept
       -- its speed. The gap between the two also widens the margin.
       after <- row setup 1 asGiven
@@ -253,6 +260,7 @@ report opts root budget base rows extra = do
   -- project's directory, so that the import can name it as it is.
   let chosen = rowConfig $ choose budget base rows
   written <- case optWrite opts of
+    Just _ | configScenario chosen == Repl -> pure Nothing
     Just file | chosen /= rowConfig base -> do
       let path = root </> file
       there <- doesFileExist path
@@ -408,24 +416,26 @@ explore setup runs budget base = do
     pick _ a b = listToMaybe $ catMaybes [a, b]
     minimumOn f = foldr1 $ \a b -> if f a <= f b then a else b
 
--- | Look for the fastest way to run haddock: threads for the GHC inside
--- it and a larger area for its own runtime. cabal's jobs are left as
--- given.
+-- | Look for the fastest way to run haddock or start the repl: threads
+-- for the GHC inside haddock or for GHCi, and a larger area. cabal's jobs
+-- are left as given.
 --
--- 1. Four threads (or as many as the machine has cores, if fewer) with a
---    64 MB area. Measured by hand, four were as good as more.
+-- 1. The first number of threads (or as many as the machine has cores, if
+--    fewer) with a 64 MB area.
 -- 2. The area: half and double, and further out in whichever direction is
 --    still gaining.
--- 3. Eight threads, if the machine has the cores.
+-- 3. The other number of threads, if the machine has the cores. Measured
+--    by hand, haddock did as well with four threads as with more, and the
+--    repl needed eight, so each starts at its own and tries the other's.
 -- 4. If everything so far holds more memory than allowed, smaller areas
 --    and then fewer threads until something fits.
-exploreHaddock :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
-exploreHaddock setup runs budget base = do
+exploreThreads :: Scenario -> Int -> Int -> Setup -> Int -> Maybe Integer -> Row -> IO [Row]
+exploreThreads scenario usual other setup runs budget base = do
   cores <- getNumProcessors
-  let first = max 1 $ min 4 cores
+  let first = max 1 $ min usual cores
       try = attempt setup runs
       noise = margin base
-      with n = Config Haddock (Threads n) . Megabytes
+      with n = Config scenario (Threads n) . Megabytes
   started <- try $ with first 64
   case started of
     Nothing -> pure []
@@ -442,8 +452,8 @@ exploreHaddock setup runs budget base = do
           settled = choose budget base areas
           fitting = any (fits budget) areas
       more <-
-        if cores >= 8 && fitting && rowConfig settled /= rowConfig base
-          then try $ Config Haddock (Threads 8) (rowArea settled)
+        if cores >= other && other /= first && fitting && rowConfig settled /= rowConfig base
+          then try $ Config scenario (Threads other) (rowArea settled)
           else pure Nothing
       let tried = areas ++ catMaybes [more]
       smaller <-

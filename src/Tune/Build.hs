@@ -37,10 +37,10 @@ import System.Directory
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.IO (IOMode (WriteMode), readFile', withFile)
+import System.IO (IOMode (ReadMode, WriteMode), readFile', withFile)
 import System.Process
-  ( CreateProcess (create_group, env, std_err, std_out)
-  , StdStream (UseHandle)
+  ( CreateProcess (create_group, env, std_err, std_in, std_out)
+  , StdStream (Inherit, UseHandle)
   , getPid
   , interruptProcessGroupOf
   , proc
@@ -86,6 +86,9 @@ data Scenario
     Build
   | -- | @cabal haddock@, with everything it needs already built.
     Haddock
+  | -- | @cabal repl@ until its first prompt, with the target's own modules
+    -- loaded from source and everything it depends on already built.
+    Repl
   deriving (Eq, Show)
 
 -- | How a build is run in parallel.
@@ -95,8 +98,8 @@ data Parallel
   | -- | So many jobs, shared between cabal and every GHC by a semaphore.
     Semaphore Int
   | -- | So many packages at once, and as many threads in each GHC. For
-    -- haddock, so many threads in each haddock, with cabal's jobs left as
-    -- given.
+    -- haddock and the repl, so many threads in haddock or GHCi, with
+    -- cabal's jobs left as given.
     Threads Int
   deriving (Eq, Show)
 
@@ -118,6 +121,11 @@ configLabel (Config scenario parallel area) = case (scenario, parallel) of
   (Build, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
   (Haddock, Semaphore n) -> "haddock -j" ++ show n ++ with
   (Haddock, Threads n) -> "haddock -j" ++ show n ++ with
+  (Repl, AsGiven) -> case area of
+    AsConfigured -> areaLabel area
+    Megabytes _ -> "repl " ++ areaFlag area
+  (Repl, Semaphore n) -> "repl -j" ++ show n ++ with
+  (Repl, Threads n) -> "repl -j" ++ show n ++ with
   where
     with = case area of
       AsConfigured -> ""
@@ -286,6 +294,13 @@ prepare scenario setup = do
               if first == ExitSuccess
                 then Right ()
                 else Left . unlines . lastN 20 . lines $ said ++ failed
+          Repl -> do
+            putStrLn "Starting the repl once first, untimed."
+            (first, said, failed) <- cabalRun Repl setup ["-v0"]
+            pure $
+              if first == ExitSuccess
+                then Right ()
+                else Left . unlines . lastN 20 . lines $ said ++ failed
 
 -- | One clean build, or one run of haddock over what is already built.
 measure :: Setup -> Config -> IO (Either String Run)
@@ -298,6 +313,8 @@ measure given (Config scenario parallel area) = do
       -- Given to GHC last by the script, so that it wins over any other.
       ghcJobs = case (scenario, parallel) of
         (Build, Threads n) -> "-j" ++ show n
+        (Repl, Threads n) -> "-j" ++ show n
+        (Repl, Semaphore n) -> "-j" ++ show n
         _ -> ""
       -- Given by the script and not as haddock-options, a change to which
       -- has cabal document the project's other packages again.
@@ -305,13 +322,17 @@ measure given (Config scenario parallel area) = do
         (Haddock, Threads n) -> "--optghc=-j" ++ show n
         (Haddock, Semaphore n) -> "--optghc=-j" ++ show n
         _ -> ""
-      forGhc = if scenario == Build then areaFlag area else ""
+      forGhc = if scenario == Haddock then "" else areaFlag area
       forHaddock = if scenario == Haddock then areaFlag area else ""
   case scenario of
     Build -> clean setup
-    Haddock -> cleanStats setup
+    _ -> cleanStats setup
   createDirectoryIfMissing True $ statsDir setup
-  (planned, out, err) <- cabalRun scenario setup ["--dry-run", "-v0"]
+  -- Plan first, so that planning isn't timed. The repl is already planned
+  -- by its first, untimed start.
+  (planned, out, err) <- case scenario of
+    Repl -> pure (ExitSuccess, "", "")
+    _ -> cabalRun scenario setup ["--dry-run", "-v0"]
   if planned /= ExitSuccess
     then pure . Left $ out ++ err
     else do
@@ -334,9 +355,16 @@ measure given (Config scenario parallel area) = do
           logFile = setupWork setup </> "build.log"
       page <- pageSize
       start <- getMonotonicTime
-      (code, peak) <- withFile logFile WriteMode $ \h ->
+      -- What the repl is told once it is ready.
+      let quitFile = setupWork setup </> "quit.ghci"
+      writeFile quitFile quit
+      (code, peak) <- withFile logFile WriteMode $ \h -> withFile quitFile ReadMode $ \input ->
         withCreateProcess
-          build{std_out = UseHandle h, std_err = UseHandle h}
+          build
+            { std_out = UseHandle h
+            , std_err = UseHandle h
+            , std_in = if scenario == Repl then UseHandle input else Inherit
+            }
           ( \_ _ _ p -> do
               -- The group has the number of its first process.
               group <- getPid p
@@ -397,10 +425,18 @@ cabalArgs scenario setup extra =
     command = case scenario of
       Build -> ["build"]
       Haddock -> ["haddock", "--with-haddock=" ++ haddockWrapper setup]
+      Repl -> ["repl"]
 
+-- | Run cabal and wait. A repl is told to quit as soon as it is ready.
 cabalRun :: Scenario -> Setup -> [String] -> IO (ExitCode, String, String)
 cabalRun scenario setup extra =
-  readProcessWithExitCode (setupCabal setup) (cabalArgs scenario setup extra) ""
+  readProcessWithExitCode
+    (setupCabal setup)
+    (cabalArgs scenario setup extra)
+    (if scenario == Repl then quit else "")
+
+quit :: String
+quit = ":quit\n"
 
 -- | Remove the last build and its statistics.
 clean :: Setup -> IO ()
@@ -478,7 +514,7 @@ script file text = do
 -- each compiler that makes a component is told about parallel jobs, from
 -- its arguments and any response files, where the later of @-j@ and
 -- @-jsem@ is the one GHC obeys. When the search asks for threads, it gives
--- such a compiler @-j@ last of all.
+-- such a compiler, or one started for the repl, @-j@ last of all.
 ghcScript :: FilePath -> String
 ghcScript ghc =
   unlines
@@ -487,9 +523,11 @@ ghcScript ghc =
     , "if [ -n \"$CABAL_TUNE_STATS\" ]; then"
     , "  jobs=serial"
     , "  make="
+    , "  interactive="
     , "  look() {"
     , "    case \"$1\" in"
     , "      --make) make=yes ;;"
+    , "      --interactive) interactive=yes ;;"
     , "      -jsem*) jobs=semaphore ;;"
     , "      -j | -j[0-9]*)"
     , "        case $jobs in"
@@ -510,6 +548,7 @@ ghcScript ghc =
     , "    if [ -n \"$ours\" ]; then jobs=threads; fi"
     , "    echo $jobs >> \"$CABAL_TUNE_STATS.jobs\""
     , "  fi"
+    , "  if [ -n \"$interactive\" ]; then ours=$CABAL_TUNE_JOBS; fi"
     , "  exec " ++ quote ghc ++ " \"$@\" $ours +RTS $CABAL_TUNE_RTS \\"
     , "    \"-t$(mktemp \"$CABAL_TUNE_STATS/XXXXXXXX\")\" --machine-readable -RTS"
     , "else"

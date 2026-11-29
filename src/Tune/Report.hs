@@ -159,6 +159,7 @@ diagnosis row =
     (what, who) = case configScenario $ rowConfig row of
       Build -> ("The build", "GHC")
       Haddock -> ("The haddock run", "Haddock and GHC")
+      Repl -> ("Starting the repl", "GHC")
 
 table :: [Row] -> Doc
 table rows = vcat . map (text . trimEnd . unwords) . pad $ header : map cells rows
@@ -258,6 +259,17 @@ verdict written budget base rows
               ]
       _ -> empty
     use = case written of
+      _
+        | configScenario config == Repl ->
+            vcat
+              [ text "To use it, start the repl with:"
+              , text ""
+              , nest 2 $ stanza config
+              , text ""
+              , text "A project file has no setting for the repl alone. Options for GHC in"
+              , text "one reach the repl as well as the build, so if the settings from a"
+              , text "search of the build are in ghc-options there, the repl has those."
+              ]
       Nothing ->
         vcat
           [ text "To use it for this project on this machine, add to cabal.project.local:"
@@ -272,6 +284,7 @@ verdict written budget base rows
           ]
     afterwards = case (configScenario config, configParallel config) of
       (Haddock, _) -> empty
+      (Repl, _) -> empty
       (Build, AsGiven) -> sticks
       (Build, _) ->
         vcat
@@ -287,6 +300,16 @@ verdict written budget base rows
 
 -- | The project settings for a configuration.
 stanza :: Config -> Doc
+stanza (Config Repl parallel area) =
+  hsep $ text "cabal repl" : map (text . ("--repl-options=" ++)) (threads ++ runtime)
+  where
+    threads = case parallel of
+      AsGiven -> []
+      Semaphore n -> ["-j" ++ show n]
+      Threads n -> ["-j" ++ show n]
+    runtime = case area of
+      AsConfigured -> []
+      Megabytes _ -> ["\"+RTS " ++ areaFlag area ++ " -RTS\""]
 stanza (Config scenario parallel area) = vcat $ cabal ++ program
   where
     cabal = case (scenario, parallel) of
@@ -299,8 +322,8 @@ stanza (Config scenario parallel area) = vcat $ cabal ++ program
       options ->
         [text "program-options" $$ nest 2 (text field <+> hsep options)]
     field = case scenario of
-      Build -> "ghc-options:"
       Haddock -> "haddock-options:"
+      _ -> "ghc-options:"
     threads = case (scenario, parallel) of
       (Build, Threads n) -> [text $ "-j" ++ show n]
       (Haddock, Threads n) -> [text $ "--optghc=-j" ++ show n]
@@ -329,6 +352,7 @@ configFile existing config = case existing of
     mark = \case
       Build -> "-- cabal-tune: build"
       Haddock -> "-- cabal-tune: haddock"
+      Repl -> "-- cabal-tune: repl"
     scenario = configScenario config
     -- The lines of each part. Lines before any mark are from a version
     -- that wrote only the build's settings.
@@ -358,7 +382,7 @@ configFile existing config = case existing of
 -- parallel build and getting less than was asked for.
 notes :: Row -> Doc
 notes (Row config runs)
-  | configScenario config == Haddock = empty
+  | configScenario config /= Build = empty
   | otherwise = vcat . concatMap (\ls -> text "" : map text ls) $ found
   where
     jobs = concatMap runJobs runs

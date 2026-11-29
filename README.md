@@ -51,13 +51,16 @@ puts in its own.
   semaphore or with threads of its own, and larger allocation areas.
 - `--haddock`: time `cabal haddock` in place of `cabal build`, and with a
   search try threads and areas for haddock. See below.
+- `--repl`: time `cabal repl` starting, and with a search try threads and
+  areas for GHCi. See below.
 - `--search-area`: try larger allocation areas only, leaving the jobs and the
   rest as the arguments have them.
 - `--max-memory SIZE`: leave out settings under which the build held more
   than this at once, such as `8g` or `6000m`. If nothing fits, the search
   goes on to smaller areas and fewer jobs until something does.
 - `--runs N`: builds per setting. The default is 1, or 2 for the first of
-  `--search-area`.
+  `--search-area` and throughout with `--haddock` and `--repl`, which take
+  seconds.
 - `--sizes A,B,...`: with `--search-area`, the areas to try, in megabytes,
   smallest first. All of them are tried. Without this option the areas are
   16, 32, 64, 128 and 256, stopping once two in a row are no faster than an
@@ -190,6 +193,53 @@ program-options
 A change to `haddock-options` takes effect at once, unlike one to
 `ghc-options`, and the first `cabal haddock` after it documents the project's
 other packages again.
+
+## Repl
+
+When GHCi has to load a target's modules from source, threads and a larger
+area start it in less than half the time.
+
+```
+$ cabal-tune --repl --search -O0 Cabal-syntax
+Starting the repl once first, untimed.
+as configured: 5.5 s 5.5 s
+repl -j8, -A64m: 2.4 s 2.4 s
+repl -j8, -A32m: 2.4 s 2.4 s
+repl -j8, -A128m: 2.4 s 2.4 s
+repl -j8, -A16m: 2.8 s 2.8 s
+repl -j4, -A32m: 2.6 s 2.5 s
+as configured: 5.5 s
+
+Use repl -j8, -A32m:
+  2.4 s against 5.5 s as configured, 57% faster.
+  The largest process grows from 397 MB to 776 MB.
+  The most memory held at once goes from 679 MB to 1.0 GB.
+
+To use it, start the repl with:
+  cabal repl --repl-options=-j8 --repl-options="+RTS -A32m -RTS"
+```
+
+It starts `cabal repl` on the targets, tells it to quit as soon as it is
+ready, and times that. Everything the targets depend on is built by a first
+start that isn't timed. The search tries eight threads for GHCi with a 64 MB
+area, then the areas either side, then four threads.
+
+Two things to know about what this measures:
+
+- The targets' own modules are loaded from source every time, because the
+  tool's build directory never has object code for them. That is what
+  happens in a project that hasn't been built, or for the modules edited
+  since and those that import them. When object code is there and up to
+  date GHCi loads it instead, and the same library started in 0.8 s whatever
+  the settings.
+- `:reload` after an edit to one module took under 0.1 s by hand, with
+  nothing to tune, and isn't timed.
+
+A project file has no setting for the repl alone, so the tool gives a command
+line and `--write` writes nothing for it. But options for GHC in a project
+file reach the repl as well as the build. If the settings from a search of
+the build are in `ghc-options` there, the repl already has those, and they
+are usually close to what a search of the repl finds.
 
 ## What to expect
 
@@ -369,9 +419,8 @@ count of what GHC allocates between collections on the builds above agree:
   count (`-qn`, `-qg`) only made builds slower.
 - Memory is added up from `/proc`, so on Linux only. Elsewhere the search
   runs but `--max-memory` has nothing to go on.
-- It times a clean build or a haddock run. Starting the repl is not
-  searched; by hand, GHC threads and a larger area took 60% off it when the
-  modules had to be interpreted. Rebuilds after an edit had nothing to tune.
+- It times a clean build, a haddock run or the repl starting. Rebuilds after
+  an edit aren't timed; by hand they had nothing to tune.
 - The answer is for one machine, one compiler and one set of build options.
 - Tried with cabal 3.2 to 3.18 and GHC 8.10 to 9.14, on small packages. It
   needs a POSIX shell for the script that stands in for the compiler, so not
