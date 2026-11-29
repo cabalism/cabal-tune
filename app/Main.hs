@@ -3,7 +3,7 @@ module Main (main) where
 import Control.Monad (replicateM)
 import Data.Char (isDigit, toLower)
 import Data.List (nub, stripPrefix)
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import GHC.Conc (getNumProcessors)
 import System.Directory
   ( doesFileExist
@@ -269,10 +269,11 @@ main = do
       let base = before{rowRuns = rowRuns before ++ rowRuns after}
       case scenario of
         Repl -> do
+          sources <- withoutArea setup runs budget base rows
           -- The same again for a repl that keeps object code: its first
           -- start, searched, and then later starts with what that chose.
           first <- row setup runs asGiven{configCode = ObjectsFirst}
-          firsts <- exploreThreads 8 4 setup runs budget first
+          firsts <- withoutArea setup runs budget first =<< exploreThreads 8 4 setup runs budget first
           let chosen = rowConfig $ choose budget first firsts
           laters <-
             traverse (row setup runs)
@@ -280,9 +281,9 @@ main = do
               $ [asGiven{configCode = ObjectsLater}, chosen{configCode = ObjectsLater}]
           putStrLn . render . vcat $
             [ text ""
-            , table $ base : rows ++ first : firsts ++ laters
+            , table $ base : sources ++ first : firsts ++ laters
             , text ""
-            , replSummary budget (base, rows) (first, firsts) laters
+            , replSummary budget (base, sources) (first, firsts) laters
             , drift before after
             ]
         _ -> report opts root budget base rows $ drift before after
@@ -322,7 +323,7 @@ drift before after
   | abs (seconds after - seconds before) > 0.05 * seconds before =
       vcat . map text $
         [ ""
-        , "Note: the build as configured took "
+        , "Note: as configured it took "
             ++ show1 (seconds before)
             ++ " s at the start of the search and "
             ++ show1 (seconds after)
@@ -501,6 +502,16 @@ exploreThreads usual other setup runs budget base = do
               $ areas
           else pure []
       pure $ tried ++ smaller
+
+-- | For the repl, also try what was chosen without its area, if that
+-- hasn't been tried: it is all that a .ghci file can set.
+withoutArea :: Setup -> Int -> Maybe Integer -> Row -> [Row] -> IO [Row]
+withoutArea setup runs budget base rows
+  | chosen == rowConfig base || bare `elem` map rowConfig rows = pure rows
+  | otherwise = (rows ++) . maybeToList <$> attempt setup runs bare
+  where
+    chosen = rowConfig $ choose budget base rows
+    bare = chosen{configArea = AsConfigured}
 
 -- | Try smaller and smaller configurations until one keeps within the
 -- memory allowed: first smaller areas, then fewer jobs. Those already

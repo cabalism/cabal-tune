@@ -438,6 +438,8 @@ replSummary budget (source, sources) (first, firsts) laters =
     , text ""
     , nest 5 . stanza $ rowConfig bestSource
     , text ""
+    , nest 3 $ dotGhci bestSource sources
+    , text ""
     , text "2. Keeping object code,"
         <+> text (fixed 1 $ seconds bestFirst)
         <+> text "s the first time"
@@ -447,12 +449,40 @@ replSummary budget (source, sources) (first, firsts) laters =
     , text ""
     , nest 5 . stanza $ rowConfig bestFirst
     , text ""
+    , nest 3 $ dotGhci bestFirst firsts
+    , text ""
     , agree
     , text "With object code only the modules edited, and any that then need it,"
     , text "are compiled again at the next start or :reload, but compiling one takes"
     , text "longer than loading it from source would."
     ]
   where
+    -- The part of the settings that a .ghci file can hold, and how long
+    -- that took if it was tried: the threads and the object code, but not
+    -- the area, which GHCi won't take once it has started.
+    dotGhci best rows = case configParallel $ rowConfig best of
+      AsGiven -> empty
+      parallel ->
+        vcat
+          [ text "To have it without the options, put this in a file named .ghci in"
+          , text "the package's directory. It can't set the area" <> took <> text ":"
+          , text ""
+          , nest 2 . vcat . map text $ commands
+          ]
+        where
+          commands =
+            [":set -fobject-code" | configCode (rowConfig best) /= Source]
+              ++ [":set -j" ++ show n | n <- threads parallel]
+          threads = \case
+            Threads n -> [n]
+            Semaphore n -> [n]
+            AsGiven -> []
+          bare = [r | r <- rows, configParallel (rowConfig r) == parallel, rowArea r == AsConfigured]
+          took = case bare of
+            r : _
+              | rowArea best == AsConfigured -> empty
+              | otherwise -> text ", and without it took" <+> text (fixed 1 $ seconds r) <+> text "s"
+            [] -> empty
     -- What it took as configured, when the settings chosen are others.
     was base chosen
       | rowConfig base == rowConfig chosen = empty

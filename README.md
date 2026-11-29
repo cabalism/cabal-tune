@@ -233,9 +233,16 @@ Two ways to run the repl:
 
 1. Loading from source at every start, 2.4 s each time (5.6 s as configured):
      cabal repl --repl-options=-j8 --repl-options="+RTS -A32m -RTS"
+   To have it without the options, put this in a file named .ghci in
+   the package's directory. It can't set the area, and without it took 3.2 s:
+     :set -j8
 
 2. Keeping object code, 4.7 s the first time (12.5 s as configured) and 0.9 s after that:
      cabal repl --repl-options=-fobject-code --repl-options=-j8 --repl-options="+RTS -A32m -RTS"
+   To have it without the options, put this in a file named .ghci in
+   the package's directory. It can't set the area, and without it took 5.6 s:
+     :set -fobject-code
+     :set -j8
 
 The same threads and area suit both.
 ```
@@ -260,10 +267,12 @@ file reach the repl as well as the build. If the settings from a search of
 the build are in `ghc-options` there, the repl already has those, and they
 are usually close to what a search of the repl finds.
 
-A `.ghci` file can hold two of the three settings, `:set -j8` and
-`:set -fobject-code`, if it is in the package's own directory, which is where
-cabal starts GHCi; one at the root of a project of several packages isn't
-read. It can't hold the area: GHCi rejects `:set +RTS -A32m -RTS`.
+A `.ghci` file can hold two of the three settings, the threads and the
+object code, if it is in the package's own directory, which is where cabal
+starts GHCi; one at the root of a project of several packages isn't read. It
+can't hold the area: GHCi rejects `:set +RTS -A32m -RTS`. So for each way the
+tool also times the threads without the area and gives the lines for the
+file.
 
 ## What to expect
 
