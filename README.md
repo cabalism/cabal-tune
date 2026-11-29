@@ -237,6 +237,8 @@ Two ways to run the repl:
    GHCi starts: the package's directory, or the project's for a multi-repl
    of several targets. It can't set the area, and without it took 3.2 s:
      :set -j8
+   Or keep one such file beside the project and name it at each start:
+     cabal repl --repl-options=-ghci-script=/path/to/project/.ghci
 
 2. Keeping object code, 4.7 s the first time (12.5 s as configured) and 0.9 s after that:
      cabal repl --repl-options=-fobject-code --repl-options=-j8 --repl-options="+RTS -A32m -RTS"
@@ -245,6 +247,8 @@ Two ways to run the repl:
    of several targets. It can't set the area, and without it took 5.6 s:
      :set -fobject-code
      :set -j8
+   Or keep one such file beside the project and name it at each start:
+     cabal repl --repl-options=-ghci-script=/path/to/project/.ghci
 
 The same threads and area suit both.
 ```
@@ -277,6 +281,11 @@ it is the project's directory, and the packages' own aren't read. Neither
 can hold the area: GHCi rejects `:set +RTS -A32m -RTS`. So for each way the
 tool also times the threads without the area and gives the lines for the
 file.
+
+A single file beside the project can serve every package if it is named when
+the repl is started, with `-ghci-script` and the file's full path, since
+GHCi may start in another directory. That is an option to type again, but
+one that doesn't change when the settings do.
 
 ## What to expect
 

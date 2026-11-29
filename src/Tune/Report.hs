@@ -418,7 +418,9 @@ notes (Row config runs)
 -- every start, and keeping object code. Each is given the settings its
 -- own search chose.
 replSummary
-  :: Maybe Integer
+  :: FilePath
+  -- ^ the project's directory
+  -> Maybe Integer
   -- ^ the memory allowed
   -> (Row, [Row])
   -- ^ from source: as configured, and what was tried
@@ -427,7 +429,7 @@ replSummary
   -> [Row]
   -- ^ later starts with object code
   -> Doc
-replSummary budget (source, sources) (first, firsts) laters =
+replSummary root budget (source, sources) (first, firsts) laters =
   vcat
     [ text "Two ways to run the repl:"
     , text ""
@@ -469,6 +471,9 @@ replSummary budget (source, sources) (first, firsts) laters =
           , text "of several targets. It can't set the area" <> took <> text ":"
           , text ""
           , nest 2 . vcat . map text $ commands
+          , text "Or keep one such file beside the project and name it at each start:"
+          , text ""
+          , nest 2 . text $ "cabal repl --repl-options=-ghci-script=" ++ root ++ "/.ghci"
           ]
         where
           commands =

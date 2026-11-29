@@ -283,7 +283,7 @@ main = do
             [ text ""
             , table $ base : sources ++ first : firsts ++ laters
             , text ""
-            , replSummary budget (base, sources) (first, firsts) laters
+            , replSummary root budget (base, sources) (first, firsts) laters
             , drift before after
             ]
         _ -> report opts root budget base rows $ drift before after
