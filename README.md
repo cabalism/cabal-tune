@@ -277,10 +277,13 @@ A `.ghci` file can hold two of the three settings, the threads and the
 object code, but it has to be where cabal starts GHCi, and that moves. For
 one target it is the package's own directory, and a `.ghci` at the root of a
 project of several packages isn't read. For a multi-repl of several targets
-it is the project's directory, and the packages' own aren't read. Neither
-can hold the area: GHCi rejects `:set +RTS -A32m -RTS`. So for each way the
-tool also times the threads without the area and gives the lines for the
-file.
+it is the project's directory, and the packages' own aren't read. Giving
+`--enable-multi-repl` with one target doesn't get the project's file read:
+cabal then starts an ordinary repl, in the package's directory as before.
+
+Neither file can hold the area: GHCi rejects `:set +RTS -A32m -RTS`. So for
+each way the tool also times the threads without the area and gives the
+lines for the file.
 
 A single file beside the project can serve every package if it is named when
 the repl is started, with `-ghci-script` and the file's full path, since
