@@ -1,69 +1,88 @@
 # cabal-tune
 
-Find the GHC allocation area that builds a project fastest.
+Find the settings that build a project fastest on this machine: how many
+jobs, how GHC compiles in parallel, and the size of its allocation area.
 
-GHC collects garbage while it compiles. How often depends on the size of its
-allocation area, the `-A` runtime setting, which is 4 MB unless you change it.
-A larger area means fewer collections and often a faster build, at the cost of
-memory. The usual advice is to try `+RTS -A64m -RTS` and "experiment on your
-own workloads". `cabal-tune` does the experiment.
+Three things decide most of how long a clean build takes, beyond the code
+itself:
+
+- Whether GHC compiles modules in parallel. cabal's `-jN` builds packages
+  side by side, but each GHC still compiles one module at a time unless it is
+  told otherwise, by cabal's semaphore or with threads of its own.
+- The size of GHC's allocation area, the `-A` runtime setting, 4 MB unless
+  you change it. GHC collects garbage while it compiles, more often when
+  compiling in parallel, and a larger area means fewer collections at the
+  cost of memory.
+- The number of jobs.
+
+The usual advice is to try `-j` and `+RTS -A64m -RTS` and "experiment on your
+own workloads". `cabal-tune` does the experiment, and keeps within the memory
+you allow it.
 
 This is a prototype. It runs on Unix only, because it wraps the compiler in a
-shell script.
+shell script, and measures memory on Linux only.
 
 ## Use
 
 Installed on the `PATH`, it is also a cabal external command, `cabal tune`.
 
 ```
-$ cabal-tune -O0 -j8 --ghc-options=-j8 all
+$ cabal-tune -O0 -j8 all
 ```
 
 builds the project from clean once and reports how much of the time GHC spent
-collecting garbage.
+collecting garbage, how much memory the build held, and whether GHC compiled
+in parallel.
 
 ```
-$ cabal-tune --search -O0 -j8 --ghc-options=-j8 all
+$ cabal-tune --search --max-memory 8g -O0 -j8 all
 ```
 
-then repeats the build with larger areas, and says which to use and what it
-costs in memory.
+then repeats the build with other settings, about eight builds in all, and
+says which to use and what they cost in memory.
 
 Everything from the first argument that isn't one of `cabal-tune`'s own
 options is passed to `cabal build`. Give the targets and the options you build
-with: the answer depends on them, and most of all on how many modules GHC
-compiles at once.
+with. `--search` compares with the build as you gave it, and for its own
+builds takes out your `-j`, `--semaphore` and any `-j` in `--ghc-options` and
+puts in its own.
 
-- `--search`: try larger allocation areas.
-- `--runs N`: builds per area. The default is 1, or 2 with `--search`.
-- `--sizes A,B,...`: the areas to try, in megabytes, smallest first. All of
-  them are tried. Without this option the areas are 16, 32, 64, 128 and 256,
-  stopping once two in a row are no faster than an area that was.
+- `--search`: try other numbers of jobs, GHC compiling in parallel by cabal's
+  semaphore or with threads of its own, and larger allocation areas.
+- `--search-area`: try larger allocation areas only, leaving the jobs and the
+  rest as the arguments have them.
+- `--max-memory SIZE`: leave out settings under which the build held more
+  than this at once, such as `8g` or `6000m`. If nothing fits, the search
+  goes on to smaller areas and fewer jobs until something does.
+- `--runs N`: builds per setting. The default is 1, or 2 for the first of
+  `--search-area`.
+- `--sizes A,B,...`: with `--search-area`, the areas to try, in megabytes,
+  smallest first. All of them are tried. Without this option the areas are
+  16, 32, 64, 128 and 256, stopping once two in a row are no faster than an
+  area that was.
 - `--with-ghc GHC`: the compiler, if the tool can't find the one the project
   builds with. cabal's own `-w` and `--with-compiler` among its arguments do
   the same.
 - `--work-dir DIR`: where to build. The default is `dist-newstyle/tune` in the
   project.
-- `--write` or `--write=FILE`: with `--search`, write the settings to a file
-  in the project's directory, `cabal.tune.config` unless named, and say how
-  to import it. Without this option the settings are printed.
+- `--write` or `--write=FILE`: with a search, write the settings to a file in
+  the project's directory, `cabal.tune.config` unless named, and say how to
+  import it. Without this option the settings are printed.
 
 ## What it does
 
 1. Plans the build to learn which version of the compiler the project uses,
    and finds it: where `cabal path` says it is, if this cabal has that
    command, or else on the `PATH`. Then writes a script that runs it with the
-   area under test and has each compiler process write its runtime statistics
-   to a file of its own.
+   settings under test and has each compiler process write its runtime
+   statistics to a file of its own.
 2. Builds in a build directory of its own, removed before every build, so the
    project's own build is left alone. Dependencies from outside the project
    are built first and not timed.
-3. Times `cabal build`, and adds up the statistics of every compiler process.
-4. Takes a difference for real only if it is more than the spread between the
-   first builds, or more than 2% of their time. It recommends the smallest
-   area that builds within that margin of the fastest.
-
-5. Looks at what cabal hands each GHC and at the warnings of both, and says
+3. Times `cabal build`, adds up the statistics of every compiler process, and
+   a few times a second adds up the memory of every process of the build, to
+   find the most held at once.
+4. Looks at what cabal hands each GHC and at the warnings of both, and says
    so when a build that asks for parallel compilation doesn't get it:
    - with `-jN` alone, GHC compiles one module at a time;
    - with `--semaphore` and `-jN` in `ghc-options`, the semaphore is ignored;
@@ -72,6 +91,28 @@ compiles at once.
      time.
 
    The section on jobs below has the timings for each.
+
+With `--search` it settles one thing at a time. Measured, the settings turned
+out nearly independent of each other, so this finds in about eight builds
+what trying every combination would take dozens to find.
+
+1. The build as given, for comparison.
+2. How GHC compiles in parallel: with threads of its own, then by the
+   semaphore, both with eight jobs (or as many as the machine has cores, if
+   fewer) and a 64 MB area.
+3. The area, for whichever won: 32 and 128 MB, and then 16 or 256 MB if that
+   direction is still gaining.
+4. The jobs: as many as the machine has cores.
+5. If nothing so far keeps within `--max-memory`, smaller areas and then
+   fewer jobs, until something does.
+6. The build as given again. If it now takes a different time, something else
+   was using the machine, and the tool says so and widens what it takes for
+   noise.
+
+It takes a difference for real only if it is more than 2% of the build's
+time, or more than the spread between the builds as given if that is larger.
+Of the settings that build within that margin of the fastest it recommends
+the one that held the least memory.
 
 The setting it recommends goes in `cabal.project.local`, or under
 `program-default-options` in cabal's configuration file to apply to every
@@ -98,7 +139,45 @@ Run `cabal clean` after adding, changing or removing them.
 
 ## What to expect
 
-On the cabal repository, GHC 10.0, `-O0`, 24 cores:
+On the cabal repository, GHC 10.0, 24 cores and 61 GB:
+
+```
+$ cabal-tune --search -O0 -j8 cabal-install:lib:cabal-install
+as configured: 70.2 s
+-j8, GHC -j8, -A64m: 28.7 s
+-j8 --semaphore, -A64m: 34.2 s
+-j8, GHC -j8, -A32m: 29.2 s
+-j8, GHC -j8, -A128m: 28.8 s
+-j8, GHC -j8, -A16m: 32.2 s
+-j24, GHC -j24, -A32m: 28.8 s
+as configured: 70.1 s
+
+settings                 build (s)   GC (s)   GC share   largest GHC   most at once
+as configured            70.1-70.2   8.2      11%        384 MB        870 MB
+-j8, GHC -j8, -A64m      28.7        1.1      4%         944 MB        1.8 GB
+-j8 --semaphore, -A64m   34.2        2.2      6%         980 MB        1.2 GB
+-j8, GHC -j8, -A32m      29.2        1.6      5%         666 MB        1.3 GB
+-j8, GHC -j8, -A128m     28.8        0.8      3%         1.4 GB        2.8 GB
+-j8, GHC -j8, -A16m      32.2        5.0      15%        568 MB        1.1 GB
+-j24, GHC -j24, -A32m    28.8        0.9      3%         1.2 GB        2.3 GB
+
+Use -j8, GHC -j8, -A32m:
+  29.2 s against 70.1 s as configured, 58% faster.
+  The largest GHC process grows from 384 MB to 666 MB.
+  The most memory held at once goes from 870 MB to 1.3 GB.
+
+To use it for this project on this machine, add to cabal.project.local:
+  jobs: 8
+  program-options
+    ghc-options: -j8 +RTS -A32m -RTS
+```
+
+`-A64m` was half a second faster than `-A32m`, inside the 2% taken for noise,
+and held 0.5 GB more, so the smaller is recommended. A second search of the
+same build chose `-A64m`: the two are that close.
+
+The area alone, with `--search-area`, for two ways of running the same build,
+`-O0`:
 
 | Area | Eight modules at once | One module at a time |
 |---|---|---|
@@ -230,9 +309,15 @@ count of what GHC allocates between collections on the builds above agree:
 
 ## Limits
 
-- Each area costs at least one clean build of the project.
-- It tunes `-A` only. Other runtime settings, and the number of jobs, are left
-  as given.
+- Each setting tried costs a clean build of the project.
+- It tunes the jobs, how GHC compiles in parallel and `-A`. Other runtime
+  settings are left as given; of those tried by hand, the collector's thread
+  count (`-qn`, `-qg`) only made builds slower.
+- Memory is added up from `/proc`, so on Linux only. Elsewhere the search
+  runs but `--max-memory` has nothing to go on.
+- It times a clean build. Settings for `cabal haddock` are not searched; by
+  hand, the same threads and area given through `haddock-options` roughly
+  halved it.
 - The answer is for one machine, one compiler and one set of build options.
 - Tried with cabal 3.2 to 3.18 and GHC 8.10 to 9.14, on small packages. It
   needs a POSIX shell for the script that stands in for the compiler, so not

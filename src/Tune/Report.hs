@@ -1,10 +1,15 @@
 -- | What to tell the user about the builds.
 module Tune.Report
   ( Row (..)
+  , rowArea
+  , seconds
+  , peak
   , mean
   , spread
   , margin
+  , beats
   , choose
+  , fits
   , diagnosis
   , table
   , verdict
@@ -13,8 +18,8 @@ module Tune.Report
   , notes
   ) where
 
-import Data.List (find, transpose)
-import Data.Maybe (fromMaybe)
+import Data.List (sortOn, transpose)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Numeric (showFFloat)
 import Text.PrettyPrint
   ( Doc
@@ -26,14 +31,30 @@ import Text.PrettyPrint
   , ($$)
   , (<+>)
   )
-import Tune.Build (Area (..), GhcJobs (..), Run (..), areaFlag, areaLabel)
+import Tune.Build
+  ( Area (..)
+  , Config (..)
+  , GhcJobs (..)
+  , Parallel (..)
+  , Run (..)
+  , areaFlag
+  , configLabel
+  )
 import Tune.Stats (Stats (..), gcShare)
 
--- | The builds made with one allocation area.
+-- | The builds made with one configuration.
 data Row = Row
-  { rowArea :: Area
+  { rowConfig :: Config
   , rowRuns :: [Run]
   }
+
+rowArea :: Row -> Area
+rowArea = configArea . rowConfig
+
+-- | The most memory any of a row's builds held at once, if we could tell
+-- for all of them.
+peak :: Row -> Maybe Integer
+peak = fmap maximum . traverse runPeak . rowRuns
 
 mean :: [Double] -> Double
 mean xs = sum xs / fromIntegral (length xs)
@@ -44,24 +65,40 @@ spread runs = maximum times - minimum times
   where
     times = map runSeconds runs
 
+-- | How long a row's builds took, on average.
 seconds :: Row -> Double
 seconds = mean . map runSeconds . rowRuns
 
--- | A difference smaller than this is taken for noise: the spread between
--- the first builds, or 2% of their time if that is more.
+-- | A difference smaller than this share of a build's time is taken for
+-- noise: the spread between the builds as configured as a share of their
+-- time, or 2% if that is more. A share and not so many seconds, because
+-- the builds compared can be several times faster than those.
 margin :: Row -> Double
-margin base = spread (rowRuns base) `max` (0.02 * seconds base)
+margin base = (spread (rowRuns base) / seconds base) `max` 0.02
 
--- | The smallest area that beats the build as configured by more than the
--- margin and builds within the margin of the fastest, or the build as
--- configured if there is none. The others are in order of size.
-choose :: Row -> [Row] -> Row
-choose base rows = fromMaybe base . find good $ rows
+-- | Whether the first row's builds were faster than the second's by more
+-- than a margin.
+beats :: Double -> Row -> Row -> Bool
+beats noise a b = seconds a < (1 - noise) * seconds b
+
+-- | Of the rows that fit in the memory allowed, beat the build as
+-- configured by more than the margin and build within the margin of the
+-- fastest, the one that holds the least memory, or the earliest of them
+-- where memory isn't known. The build as configured if there is none.
+choose :: Maybe Integer -> Row -> [Row] -> Row
+choose budget base rows =
+  fromMaybe base . listToMaybe . sortOn (fromMaybe 0 . peak) . filter good $ rows
   where
-    best = minimum . map seconds $ base : rows
+    best = minimum . map seconds $ base : filter (fits budget) rows
     good r =
-      seconds r < seconds base - margin base
-        && seconds r <= best + margin base
+      fits budget r
+        && beats noise r base
+        && seconds r <= (1 + noise) * best
+    noise = margin base
+
+-- | Whether a row's builds kept within the memory allowed.
+fits :: Maybe Integer -> Row -> Bool
+fits budget r = fromMaybe True $ (<=) <$> peak r <*> budget
 
 fixed :: Int -> Double -> String
 fixed places x = showFFloat (Just places) x ""
@@ -106,6 +143,10 @@ diagnosis row =
         , text "processes ran for."
         ]
     , text "The largest process held" <+> (text (megabytes $ statPeakBytes s) <> text ".")
+    , maybe
+        empty
+        (\most -> text "The whole build held" <+> text (megabytes most) <+> text "at once at most.")
+        (peak row)
     , text ""
     , text "A larger allocation area can save some of that garbage collection"
     , text "time, though how much depends on the machine and on how many"
@@ -117,14 +158,14 @@ diagnosis row =
 table :: [Row] -> Doc
 table rows = vcat . map (text . trimEnd . unwords) . pad $ header : map cells rows
   where
-    header = ["area", "build (s)", "GC (s)", "GC share", "collections", "largest process"]
+    header = ["settings", "build (s)", "GC (s)", "GC share", "largest GHC", "most at once"]
     cells row =
-      [ areaLabel $ rowArea row
+      [ configLabel $ rowConfig row
       , range . map runSeconds . rowRuns $ row
       , fixed 1 $ statGc s
       , percent $ gcShare s
-      , show $ statCollections s
       , megabytes $ statPeakBytes s
+      , maybe "-" megabytes $ peak row
       ]
       where
         s = average row
@@ -142,51 +183,83 @@ table rows = vcat . map (text . trimEnd . unwords) . pad $ header : map cells ro
         widths = map (maximum . map length) . transpose $ table'
     trimEnd = reverse . dropWhile (== ' ') . reverse
 
--- | Which area to use, and what it costs. The settings are shown, or if
--- they were written to a file, how to import it.
-verdict :: Maybe FilePath -> Row -> [Row] -> Doc
-verdict written base rows = case rowArea chosen of
-  AsConfigured ->
-    vcat
-      [ text "No larger allocation area built faster by more than"
-          <+> text (fixed 1 noise)
-          <+> text "s, the difference"
-      , text "taken for noise. Leave the setting as it is."
-      ]
-  area ->
-    vcat
-      [ hsep
-          [ text "Use"
-          , text (areaFlag area) <> text ":"
-          , text (fixed 1 $ seconds chosen)
-          , text "s against"
-          , text (fixed 1 $ seconds base)
-          , text "s as configured,"
-          , text (percent $ 1 - seconds chosen / seconds base)
-          , text "faster."
-          ]
-      , hsep
-          [ text "The largest GHC process grows from"
-          , text (megabytes . statPeakBytes . average $ base)
-          , text "to"
-          , text (megabytes . statPeakBytes . average $ chosen) <> text "."
-          ]
-      , larger
-      , text ""
-      , use area
-      , text ""
-      , text "cabal takes up a change to these options only when it next configures"
-      , text "the packages, so run cabal clean first to see the effect."
-      ]
+-- | Which settings to use, and what they cost. The settings are shown, or
+-- if they were written to a file, how to import it.
+verdict
+  :: Maybe FilePath
+  -- ^ the file the settings were written to
+  -> Maybe Integer
+  -- ^ the memory allowed
+  -> Row
+  -> [Row]
+  -> Doc
+verdict written budget base rows
+  | rowConfig chosen == rowConfig base =
+      vcat
+        [ text "Nothing tried built faster than the build as configured by more than"
+        , text (percent noise)
+            <> text ", the difference taken for noise. Leave the settings as they are."
+        , overBudget
+        ]
+  | otherwise =
+      vcat
+        [ text "Use" <+> (text (configLabel config) <> text ":")
+        , nest 2 . hsep $
+            [ text (fixed 1 $ seconds chosen)
+            , text "s against"
+            , text (fixed 1 $ seconds base)
+            , text "s as configured,"
+            , text (percent $ 1 - seconds chosen / seconds base)
+            , text "faster."
+            ]
+        , nest 2 . hsep $
+            [ text "The largest GHC process grows from"
+            , text (megabytes . statPeakBytes . average $ base)
+            , text "to"
+            , text (megabytes . statPeakBytes . average $ chosen) <> text "."
+            ]
+        , nest 2 atOnce
+        , overBudget
+        , text ""
+        , use
+        , text ""
+        , text "cabal takes up a change to the options for GHC only when it next"
+        , text "configures the packages, so run cabal clean first to see the effect."
+        , ownCommand
+        ]
   where
-    chosen = choose base rows
+    chosen = choose budget base rows
+    config = rowConfig chosen
     noise = margin base
-    use area = case written of
+    atOnce = case (peak base, peak chosen) of
+      (Just before, Just after) ->
+        hsep
+          [ text "The most memory held at once goes from"
+          , text (megabytes before)
+          , text "to"
+          , text (megabytes after) <> text "."
+          ]
+      _ -> empty
+    overBudget = case budget of
+      Just allowed
+        | any (not . fits budget) rows ->
+            vcat
+              [ text "Settings that held more than"
+                  <+> text (megabytes allowed)
+                  <+> text "at once were left out."
+              , if fits budget base
+                  then empty
+                  else
+                    text "The build as configured holds more than that itself,"
+                      <+> (text (maybe "" megabytes $ peak base) <> text ".")
+              ]
+      _ -> empty
+    use = case written of
       Nothing ->
         vcat
           [ text "To use it for this project on this machine, add to cabal.project.local:"
           , text ""
-          , nest 2 $ stanza area
+          , nest 2 $ stanza config
           ]
       Just file ->
         vcat
@@ -194,27 +267,41 @@ verdict written base rows = case rowArea chosen of
           , text ""
           , nest 2 $ text "import:" <+> text file
           ]
-    larger
-      | any ((> seconds chosen - noise) . seconds) after =
-          text "Larger areas were no faster by more than"
-            <+> text (fixed 1 noise)
-            <+> text "s."
-      | otherwise = empty
-    after = drop 1 . dropWhile ((/= rowArea chosen) . rowArea) $ rows
+    ownCommand = case configParallel config of
+      AsGiven -> empty
+      _ ->
+        vcat
+          [ text "Leave -j, --semaphore and -j in ghc-options out of your own build"
+          , text "command: what is on the command line overrides these."
+          ]
 
--- | The project setting for an allocation area.
-stanza :: Area -> Doc
-stanza area =
-  text "program-options"
-    $$ nest 2 (text "ghc-options: +RTS" <+> text (areaFlag area) <+> text "-RTS")
+-- | The project settings for a configuration.
+stanza :: Config -> Doc
+stanza (Config parallel area) = vcat $ cabal ++ ghc
+  where
+    cabal = case parallel of
+      AsGiven -> []
+      Semaphore n -> [jobs n, text "semaphore: True"]
+      Threads n -> [jobs n]
+    jobs n = text "jobs:" <+> text (show n)
+    ghc = case threads ++ runtime of
+      [] -> []
+      options ->
+        [text "program-options" $$ nest 2 (text "ghc-options:" <+> hsep options)]
+    threads = case parallel of
+      Threads n -> [text $ "-j" ++ show n]
+      _ -> []
+    runtime = case area of
+      AsConfigured -> []
+      Megabytes _ -> [text "+RTS", text (areaFlag area), text "-RTS"]
 
 -- | A file of the settings, for a project file to import.
-configFile :: Area -> Doc
-configFile area =
+configFile :: Config -> Doc
+configFile config =
   vcat
     [ text "-- Written by cabal-tune. Settings for this project on this machine."
     , text "-- Import it from cabal.project.local, and leave it out of version control."
-    , stanza area
+    , stanza config
     ]
 
 -- | Warnings about how the build ran GHC, each a way of asking for a

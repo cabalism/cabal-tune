@@ -26,6 +26,7 @@ library
   hs-source-dirs:  src
   exposed-modules:
     Tune.Build
+    Tune.Memory
     Tune.Report
     Tune.Stats
 
@@ -40,6 +41,10 @@ executable cabal-tune
   import:         shared
   hs-source-dirs: app
   main-is:        Main.hs
+
+  -- The threaded runtime, to count the machine's cores and to sample
+  -- memory while waiting for a build.
+  ghc-options:    -threaded
   build-depends:
     , base
     , cabal-tune

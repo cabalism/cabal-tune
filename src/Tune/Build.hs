@@ -2,6 +2,10 @@
 module Tune.Build
   ( Setup (..)
   , Area (..)
+  , Parallel (..)
+  , Config (..)
+  , configLabel
+  , withoutJobs
   , Run (..)
   , GhcJobs (..)
   , areaLabel
@@ -11,8 +15,9 @@ module Tune.Build
   , measure
   ) where
 
+import Control.Exception (onException)
 import Control.Monad (unless, when)
-import Data.Char (isSpace)
+import Data.Char (isDigit, isSpace)
 import Data.List (isInfixOf, isPrefixOf, stripPrefix, tails)
 import Data.Maybe (listToMaybe, mapMaybe)
 import GHC.Clock (getMonotonicTime)
@@ -32,13 +37,16 @@ import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (IOMode (WriteMode), readFile', withFile)
 import System.Process
-  ( CreateProcess (env, std_err, std_out)
+  ( CreateProcess (create_group, env, std_err, std_out)
   , StdStream (UseHandle)
+  , getPid
+  , interruptProcessGroupOf
   , proc
   , readProcessWithExitCode
   , waitForProcess
   , withCreateProcess
   )
+import Tune.Memory (pageSize, withPeak)
 import Tune.Stats (Stats, readStatsDir)
 
 data Setup = Setup
@@ -68,10 +76,58 @@ areaFlag = \case
   AsConfigured -> ""
   Megabytes n -> "-A" ++ show n ++ "m"
 
+-- | How a build is run in parallel.
+data Parallel
+  = -- | As the arguments for cabal and the project say.
+    AsGiven
+  | -- | So many jobs, shared between cabal and every GHC by a semaphore.
+    Semaphore Int
+  | -- | So many packages at once, and as many threads in each GHC.
+    Threads Int
+  deriving (Eq, Show)
+
+-- | What a build is run with.
+data Config = Config
+  { configParallel :: Parallel
+  , configArea :: Area
+  }
+  deriving (Eq, Show)
+
+configLabel :: Config -> String
+configLabel (Config parallel area) = case (parallel, area) of
+  (AsGiven, _) -> areaLabel area
+  (Semaphore n, _) -> "-j" ++ show n ++ " --semaphore" ++ with
+  (Threads n, _) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
+  where
+    with = case area of
+      AsConfigured -> ""
+      Megabytes _ -> ", " ++ areaFlag area
+
+-- | Take out of cabal's arguments what says how to build in parallel:
+-- the jobs, the semaphore, and @-j@ among options for GHC.
+withoutJobs :: [String] -> [String]
+withoutJobs = \case
+  [] -> []
+  "--ghc-options" : value : rest -> ghcOptions value ++ withoutJobs rest
+  arg : rest
+    | arg `elem` ["--jobs", "--semaphore", "--no-semaphore"] -> withoutJobs rest
+    | isJobs arg -> withoutJobs rest
+    | "--jobs=" `isPrefixOf` arg -> withoutJobs rest
+    | Just value <- stripPrefix "--ghc-options=" arg ->
+        ghcOptions value ++ withoutJobs rest
+    | otherwise -> arg : withoutJobs rest
+  where
+    isJobs arg = maybe False (all isDigit) $ stripPrefix "-j" arg
+    ghcOptions value = case filter (not . isJobs) (words value) of
+      [] -> []
+      kept -> ["--ghc-options=" ++ unwords kept]
+
 data Run = Run
   { runSeconds :: Double
   -- ^ How long @cabal build@ took.
   , runStats :: Stats
+  , runPeak :: Maybe Integer
+  -- ^ The most memory the whole build held at once, where we can tell.
   , runJobs :: [GhcJobs]
   -- ^ How each GHC that compiled modules was told to go about it.
   , runSemaphoreRefused :: Bool
@@ -201,9 +257,18 @@ prepare setup = do
             pure ()
           pure $ Right ()
 
--- | One clean build with the given allocation area.
-measure :: Setup -> Area -> IO (Either String Run)
-measure setup area = do
+-- | One clean build.
+measure :: Setup -> Config -> IO (Either String Run)
+measure given (Config parallel area) = do
+  let setup = given{setupArgs = parallelArgs}
+      parallelArgs = case parallel of
+        AsGiven -> setupArgs given
+        Semaphore n -> withoutJobs (setupArgs given) ++ ["-j" ++ show n, "--semaphore"]
+        Threads n -> withoutJobs (setupArgs given) ++ ["-j" ++ show n]
+      -- Given to GHC last by the script, so that it wins over any other.
+      ghcJobs = case parallel of
+        Threads n -> "-j" ++ show n
+        _ -> ""
   clean setup
   createDirectoryIfMissing True $ statsDir setup
   (planned, out, err) <- cabalBuild setup ["--dry-run", "-v0"]
@@ -213,6 +278,7 @@ measure setup area = do
       base <- getEnvironment
       let vars =
             [ ("CABAL_TUNE_RTS", areaFlag area)
+            , ("CABAL_TUNE_JOBS", ghcJobs)
             , ("CABAL_TUNE_STATS", statsDir setup)
             ]
           build =
@@ -220,13 +286,23 @@ measure setup area = do
             -- to a file.
             (proc (setupCabal setup) (buildArgs setup ["-v1"]))
               { env = Just $ vars ++ filter ((`notElem` map fst vars) . fst) base
+              , -- A group of its own, to tell its processes from others.
+                create_group = True
               }
           logFile = setupWork setup </> "build.log"
+      page <- pageSize
       start <- getMonotonicTime
-      code <- withFile logFile WriteMode $ \h ->
+      (code, peak) <- withFile logFile WriteMode $ \h ->
         withCreateProcess
           build{std_out = UseHandle h, std_err = UseHandle h}
-          (\_ _ _ p -> waitForProcess p)
+          ( \_ _ _ p -> do
+              -- The group has the number of its first process.
+              group <- getPid p
+              let wait = waitForProcess p `onException` interruptProcessGroupOf p
+              case group of
+                Nothing -> (,Nothing) <$> wait
+                Just pid -> withPeak page (fromIntegral pid) wait
+          )
       end <- getMonotonicTime
       -- Read it all now: the next build writes the same file.
       said <- readFile' logFile
@@ -235,7 +311,7 @@ measure setup area = do
         else do
           stats <- readStatsDir $ statsDir setup
           jobs <- readJobs $ jobsFile setup
-          pure . Right $ Run (end - start) stats jobs (semaphoreRefused said)
+          pure . Right $ Run (end - start) stats peak jobs (semaphoreRefused said)
 
 -- | What the wrapper wrote of each compiler's arguments.
 readJobs :: FilePath -> IO [GhcJobs]
@@ -314,7 +390,8 @@ script file text = do
 -- processes, and GHC's own option names one fixed file. Also notes what
 -- each compiler that makes a component is told about parallel jobs, from
 -- its arguments and any response files, where the later of @-j@ and
--- @-jsem@ is the one GHC obeys.
+-- @-jsem@ is the one GHC obeys. When the search asks for threads, it gives
+-- such a compiler @-j@ last of all.
 ghcScript :: FilePath -> String
 ghcScript ghc =
   unlines
@@ -340,8 +417,13 @@ ghcScript ghc =
     , "      *) look \"$a\" ;;"
     , "    esac"
     , "  done"
-    , "  if [ -n \"$make\" ]; then echo $jobs >> \"$CABAL_TUNE_STATS.jobs\"; fi"
-    , "  exec " ++ quote ghc ++ " \"$@\" +RTS $CABAL_TUNE_RTS \\"
+    , "  ours="
+    , "  if [ -n \"$make\" ]; then"
+    , "    ours=$CABAL_TUNE_JOBS"
+    , "    if [ -n \"$ours\" ]; then jobs=threads; fi"
+    , "    echo $jobs >> \"$CABAL_TUNE_STATS.jobs\""
+    , "  fi"
+    , "  exec " ++ quote ghc ++ " \"$@\" $ours +RTS $CABAL_TUNE_RTS \\"
     , "    \"-t$(mktemp \"$CABAL_TUNE_STATS/XXXXXXXX\")\" --machine-readable -RTS"
     , "else"
     , "  exec " ++ quote ghc ++ " \"$@\""

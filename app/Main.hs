@@ -1,8 +1,10 @@
 module Main (main) where
 
 import Control.Monad (replicateM)
+import Data.Char (isDigit, toLower)
 import Data.List (stripPrefix)
-import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
+import GHC.Conc (getNumProcessors)
 import System.Directory
   ( doesFileExist
   , getCurrentDirectory
@@ -12,23 +14,50 @@ import System.Environment (getArgs, lookupEnv)
 import System.Exit (die)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
-import Text.PrettyPrint (render, text, vcat)
+import Text.PrettyPrint (Doc, empty, render, text, vcat)
 import Text.Read (readMaybe)
 import Tune.Build
   ( Area (..)
+  , Config (..)
+  , Parallel (..)
   , Run (..)
   , Setup (..)
-  , areaLabel
+  , configLabel
   , findCompiler
   , measure
   , prepare
   )
-import Tune.Report (Row (..), choose, configFile, diagnosis, margin, mean, notes, table, verdict)
+import Tune.Report
+  ( Row (..)
+  , choose
+  , configFile
+  , diagnosis
+  , fits
+  , beats
+  , margin
+  , notes
+  , peak
+  , rowArea
+  , seconds
+  , table
+  , verdict
+  )
+
+-- | What to look for.
+data Search
+  = -- | Nothing: build once and report.
+    Diagnose
+  | -- | The allocation area, for the build as the arguments have it.
+    SearchArea
+  | -- | The jobs, how GHC compiles in parallel, and the allocation area.
+    SearchAll
+  deriving (Eq)
 
 data Opts = Opts
-  { optSearch :: Bool
+  { optSearch :: Search
   , optRuns :: Maybe Int
   , optSizes :: Maybe [Int]
+  , optMemory :: Maybe Integer
   , optGhc :: Maybe FilePath
   , optWork :: Maybe FilePath
   , optWrite :: Maybe FilePath
@@ -41,31 +70,44 @@ usage =
     [ "Usage: cabal-tune [OPTION...] [CABAL BUILD ARGUMENT...]"
     , ""
     , "Build a project from clean and report how much of the time GHC spent"
-    , "collecting garbage. With --search, repeat the build with larger"
-    , "allocation areas (GHC's -A setting) and say which to use."
+    , "collecting garbage. With --search, repeat the build with other settings"
+    , "and say which to use."
     , ""
-    , "  --search         try larger allocation areas"
-    , "  --runs N         builds per area (default 1, or 2 with --search)"
-    , "  --sizes A,B,...  areas to try, in megabytes, smallest first, and"
-    , "                   try all of them (default 16,32,64,128,256, stopping"
-    , "                   after a gain when two in a row are no faster)"
-    , "  --with-ghc GHC   the compiler, if the one the project builds with"
-    , "                   can't be found"
-    , "  --work-dir DIR   where to build (default dist-newstyle/tune)"
-    , "  --write[=FILE]   with --search, write the settings to a file to import"
-    , "                   from cabal.project.local (default cabal.tune.config)"
-    , "                   and don't print them"
+    , "  --search          try other numbers of jobs, GHC compiling in parallel"
+    , "                    by cabal's semaphore or with threads of its own, and"
+    , "                    larger allocation areas (GHC's -A setting)"
+    , "  --search-area     try larger allocation areas only, leaving the jobs"
+    , "                    and the rest as the arguments have them"
+    , "  --max-memory SIZE leave out settings that hold more than this at once,"
+    , "                    such as 8g or 6000m"
+    , "  --runs N          builds per setting (default 1, or 2 for the first"
+    , "                    of --search-area)"
+    , "  --sizes A,B,...   with --search-area, the areas to try, in megabytes,"
+    , "                    smallest first, and try all of them (default"
+    , "                    16,32,64,128,256, stopping after a gain when two in"
+    , "                    a row are no faster)"
+    , "  --with-ghc GHC    the compiler, if the one the project builds with"
+    , "                    can't be found"
+    , "  --work-dir DIR    where to build (default dist-newstyle/tune)"
+    , "  --write[=FILE]    with a search, write the settings to a file to"
+    , "                    import from cabal.project.local (default"
+    , "                    cabal.tune.config) and don't print them"
     , ""
     , "Everything from the first argument that isn't one of these options is"
     , "passed to cabal build, so give the targets and the options you build"
     , "with, such as -O0 -j8 --ghc-options=-j8. The default target is all."
+    , "--search sets the jobs itself and compares with the build as given."
     ]
 
 options :: [String] -> Either String Opts
-options = go (Opts False Nothing Nothing Nothing Nothing Nothing [])
+options = go (Opts Diagnose Nothing Nothing Nothing Nothing Nothing Nothing [])
   where
     go o = \case
-      "--search" : rest -> go o{optSearch = True} rest
+      "--search" : rest -> go o{optSearch = SearchAll} rest
+      "--search-area" : rest -> go o{optSearch = SearchArea} rest
+      "--max-memory" : m : rest
+        | Just bytes <- size m -> go o{optMemory = Just bytes} rest
+        | otherwise -> Left $ "--max-memory wants a size such as 8g or 6000m, not " ++ m
       "--runs" : n : rest
         | Just k <- readMaybe n, k > 0 -> go o{optRuns = Just k} rest
         | otherwise -> Left $ "--runs wants a count, not " ++ n
@@ -86,6 +128,17 @@ options = go (Opts False Nothing Nothing Nothing Nothing Nothing [])
       ["--help"] -> Left usage
       "--" : rest -> Right o{optArgs = rest}
       rest -> Right o{optArgs = rest}
+
+-- | A size in bytes from digits and a unit, @g@ or @m@.
+size :: String -> Maybe Integer
+size s = case span isDigit s of
+  (digits@(_ : _), [unit]) -> (*) <$> readMaybe digits <*> scale (toLower unit)
+  _ -> Nothing
+  where
+    scale = \case
+      'g' -> Just $ 1024 * 1024 * 1024
+      'm' -> Just $ 1024 * 1024
+      _ -> Nothing
 
 -- | Take cabal's option for the compiler out of its arguments.
 withoutCompiler :: [String] -> (Maybe FilePath, [String])
@@ -145,54 +198,214 @@ main = do
           , setupWork = work
           , setupArgs = passed
           }
-      runs = fromMaybe (if optSearch opts then 2 else 1) $ optRuns opts
+      budget = optMemory opts
+      runs = fromMaybe 1 $ optRuns opts
   either die pure =<< prepare setup
-  base <- row setup runs AsConfigured
-  let note = notes base
-  if optSearch opts
-    then do
+  case optSearch opts of
+    Diagnose -> do
+      base <- row setup runs asGiven
+      putStrLn . render . vcat $ [text "", diagnosis base, notes base]
+    SearchArea -> do
+      base <- row setup (fromMaybe 2 $ optRuns opts) asGiven
+      let area = Config AsGiven . Megabytes
       rows <- case optSizes opts of
-        Just sizes -> traverse (row setup runs . Megabytes) sizes
+        Just sizes -> traverse (row setup runs . area) sizes
         Nothing -> climb setup runs base [16, 32, 64, 128, 256]
-      -- Only when there is a setting to recommend. The file goes in the
-      -- project's directory, so that the import can name it as it is.
-      written <- case (optWrite opts, rowArea $ choose base rows) of
-        (Just file, area@(Megabytes _)) -> do
-          writeFile (root </> file) . (++ "\n") . render $ configFile area
-          pure $ Just file
-        _ -> pure Nothing
-      putStrLn . render . vcat $
-        [ text ""
-        , table (base : rows)
-        , text ""
-        , verdict written base rows
-        , note
-        ]
-    else putStrLn . render . vcat $ [text "", diagnosis base, note]
+      report opts root budget base rows empty
+    SearchAll -> do
+      before <- row setup runs asGiven
+      rows <- explore setup runs budget before
+      -- The first build again, last, to see whether the machine has kept
+      -- its speed. The gap between the two also widens the margin.
+      after <- row setup 1 asGiven
+      let base = before{rowRuns = rowRuns before ++ rowRuns after}
+      report opts root budget base rows $ drift before after
 
--- | Build with one area and say how it went.
-row :: Setup -> Int -> Area -> IO Row
-row setup runs area = do
-  results <- replicateM runs $ either die pure =<< measure setup area
-  putStrLn . unwords $
-    (areaLabel area ++ ":") : [show1 (runSeconds r) ++ " s" | r <- results]
-  pure $ Row area results
+asGiven :: Config
+asGiven = Config AsGiven AsConfigured
+
+-- | Say what the search found, and write the settings if asked to.
+report :: Opts -> FilePath -> Maybe Integer -> Row -> [Row] -> Doc -> IO ()
+report opts root budget base rows extra = do
+  -- Only when there are settings to recommend. The file goes in the
+  -- project's directory, so that the import can name it as it is.
+  let chosen = rowConfig $ choose budget base rows
+  written <- case optWrite opts of
+    Just file | chosen /= rowConfig base -> do
+      writeFile (root </> file) . (++ "\n") . render $ configFile chosen
+      pure $ Just file
+    _ -> pure Nothing
+  putStrLn . render . vcat $
+    [ text ""
+    , table (base : rows)
+    , text ""
+    , verdict written budget base rows
+    , extra
+    , notes base
+    ]
+
+-- | A warning when the first build took much longer or shorter the second
+-- time than the first.
+drift :: Row -> Row -> Doc
+drift before after
+  | abs (seconds after - seconds before) > 0.05 * seconds before =
+      vcat . map text $
+        [ ""
+        , "Note: the build as configured took "
+            ++ show1 (seconds before)
+            ++ " s at the start of the search and "
+            ++ show1 (seconds after)
+            ++ " s at the end, so"
+        , "something else was using the machine for part of it. Differences smaller"
+        , "than that gap have been taken for noise; a search on a quiet machine"
+        , "would tell more."
+        ]
+  | otherwise = empty
+
+-- | Build with one configuration and say how it went. A build that fails
+-- ends the program.
+row :: Setup -> Int -> Config -> IO Row
+row setup runs config = do
+  results <- replicateM runs $ either die pure =<< measure setup config
+  timed config results
+  pure $ Row config results
+
+-- | As 'row', but a build that fails only rules the configuration out: an
+-- older cabal or GHC may not have what it asks for.
+attempt :: Setup -> Int -> Config -> IO (Maybe Row)
+attempt setup runs config = do
+  results <- sequence <$> replicateM runs (measure setup config)
+  case results of
+    Right rs -> timed config rs >> pure (Just $ Row config rs)
+    Left err -> do
+      putStrLn $ configLabel config ++ ": left out, " ++ firstLine err
+      pure Nothing
   where
-    show1 x = show (fromIntegral (round (10 * x) :: Int) / 10 :: Double)
+    firstLine =
+      fromMaybe "the build failed"
+        . listToMaybe
+        . filter (`notElem` ["", "the build failed:"])
+        . lines
+
+timed :: Config -> [Run] -> IO ()
+timed config results =
+  putStrLn . unwords $
+    (configLabel config ++ ":") : [show1 (runSeconds r) ++ " s" | r <- results]
+
+show1 :: Double -> String
+show1 x = show (fromIntegral (round (10 * x) :: Int) / 10 :: Double)
 
 -- | Try larger areas. Once one has beaten the build as configured, stop
 -- when two in a row fail to beat the fastest so far by more than the
 -- margin. Before that, go on: small areas can be slower and large ones
 -- faster.
 climb :: Setup -> Int -> Row -> [Int] -> IO [Row]
-climb setup runs base = go (seconds base) False (0 :: Int)
+climb setup runs base = go base False (0 :: Int)
   where
-    seconds = mean . map runSeconds . rowRuns
     go _ _ _ [] = pure []
-    go best gained misses (size : sizes) = do
-      r <- row setup runs $ Megabytes size
-      let better = seconds r < best - margin base
+    go best gained misses (megabytes : sizes) = do
+      r <- row setup runs . Config AsGiven $ Megabytes megabytes
+      let better = beats (margin base) r best
           misses' = if better then 0 else misses + 1
+          best' = if seconds r < seconds best then r else best
       if (gained || better) && misses' >= 2
         then pure [r]
-        else (r :) <$> go (best `min` seconds r) (gained || better) misses' sizes
+        else (r :) <$> go best' (gained || better) misses' sizes
+
+-- | Look for the fastest way to run the build, one setting at a time.
+-- The settings turned out nearly independent of each other when measured,
+-- so this takes about eight builds where trying every combination would
+-- take dozens.
+--
+-- 1. How GHC compiles in parallel: by cabal's semaphore, or with threads
+--    of its own. Both with a 64 MB area, since the area changes which wins.
+-- 2. The area, for the winner: half and double, and further out in
+--    whichever direction is still gaining.
+-- 3. The jobs: as many as the machine has cores, if that is more than the
+--    eight (or fewer) of the first two steps.
+-- 4. If everything so far holds more memory than allowed, smaller areas
+--    and then fewer jobs until something fits.
+explore :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
+explore setup runs budget base = do
+  cores <- getNumProcessors
+  let first = max 1 $ min 8 cores
+      try = attempt setup runs
+      noise = margin base
+  threads <- try $ Config (Threads first) (Megabytes 64)
+  semaphore <- try $ Config (Semaphore first) (Megabytes 64)
+  case pick noise threads semaphore of
+    Nothing -> pure []
+    Just start -> do
+      let mode = case configParallel $ rowConfig start of
+            Semaphore _ -> Semaphore
+            _ -> Threads
+          with n = Config (mode n) . Megabytes
+      -- Step 2.
+      half <- try $ with first 32
+      double <- try $ with first 128
+      let near = start : catMaybes [half, double]
+          fastest = minimum . map seconds $ near
+          gaining r = seconds r <= (1 + noise) * fastest
+          leading r = all (beats noise r) [o | o <- near, rowConfig o /= rowConfig r]
+      quarter <- if maybe False gaining half then try $ with first 16 else pure Nothing
+      fourfold <- if maybe False leading double then try $ with first 256 else pure Nothing
+      let areas = near ++ catMaybes [quarter, fourfold]
+          settled = choose budget base areas
+          fitting = any (fits budget) areas
+      -- Step 3, unless nothing so far fits, when more jobs won't either.
+      more <-
+        if cores > first && fitting && rowConfig settled /= rowConfig base
+          then try $ Config (mode cores) (rowArea settled)
+          else pure Nothing
+      let tried = catMaybes [threads, semaphore] ++ drop 1 areas ++ catMaybes [more]
+      -- Step 4, from whichever held the least.
+      smaller <-
+        if isJust budget && not fitting
+          then
+            shrink try budget (map rowConfig tried)
+              . rowConfig
+              . minimumOn (fromMaybe 0 . peak)
+              $ areas
+          else pure []
+      pure $ tried ++ smaller
+  where
+    -- The faster, or if neither is by more than the margin, the one that
+    -- held less memory.
+    pick noise (Just a) (Just b)
+      | beats noise a b = Just a
+      | beats noise b a = Just b
+      | fromMaybe 0 (peak a) <= fromMaybe 0 (peak b) = Just a
+      | otherwise = Just b
+    pick _ a b = listToMaybe $ catMaybes [a, b]
+    minimumOn f = foldr1 $ \a b -> if f a <= f b then a else b
+
+-- | Try smaller and smaller configurations until one keeps within the
+-- memory allowed: first smaller areas, then fewer jobs. Those already
+-- tried are passed over.
+shrink
+  :: (Config -> IO (Maybe Row))
+  -> Maybe Integer
+  -> [Config]
+  -> Config
+  -> IO [Row]
+shrink try budget done (Config parallel area) = go $ filter (`notElem` done) candidates
+  where
+    go [] = pure []
+    go (c : cs) = do
+      tried <- try c
+      case tried of
+        Just r
+          | fits budget r -> pure [r]
+          | otherwise -> (r :) <$> go cs
+        Nothing -> go cs
+    candidates =
+      [Config parallel a | a <- smallerAreas]
+        ++ [Config (mode n) AsConfigured | n <- fewerJobs]
+    smallerAreas = case area of
+      Megabytes now -> [Megabytes a | a <- [32, 16], a < now] ++ [AsConfigured]
+      AsConfigured -> []
+    (mode, jobs) = case parallel of
+      Semaphore n -> (Semaphore, n)
+      Threads n -> (Threads, n)
+      AsGiven -> (Threads, 1)
+    fewerJobs = takeWhile (>= 2) . drop 1 . iterate (`div` 2) $ jobs
