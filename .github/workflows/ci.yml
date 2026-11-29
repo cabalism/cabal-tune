@@ -11,12 +11,23 @@ concurrency:
 
 jobs:
   test:
-    name: GHC ${{ matrix.ghc }}
+    name: GHC ${{ matrix.ghc }}, cabal ${{ matrix.cabal }}
     runs-on: ubuntu-latest
+    # The compiler and cabal yet to be released can break for reasons that
+    # aren't ours, so that job reports without failing the run.
+    continue-on-error: ${{ matrix.unreleased }}
     strategy:
       fail-fast: false
       matrix:
         ghc: ["9.6", "9.8", "9.10", "9.12", "9.14"]
+        cabal: ["latest"]
+        unreleased: [false]
+        include:
+          # A prerelease of the next GHC with cabal from its master branch,
+          # the first pair to speak version 2 of the semaphore protocol.
+          - ghc: "10.0.0.20261109"
+            cabal: "head"
+            unreleased: true
     steps:
       - uses: actions/checkout@v7
 
@@ -24,7 +35,9 @@ jobs:
         id: setup
         with:
           ghc-version: ${{ matrix.ghc }}
-          cabal-version: latest
+          cabal-version: ${{ matrix.cabal }}
+          # Where ghcup finds prereleases as well as releases.
+          ghcup-release-channel: https://raw.githubusercontent.com/haskell/ghcup-metadata/master/ghcup-prereleases-0.0.9.yaml
 
       - name: Plan
         run: cabal build all --enable-tests --dry-run

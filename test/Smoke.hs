@@ -1,3 +1,5 @@
+{-# LANGUAGE MultiWayIf #-}
+
 -- | Runs the tool on two small projects, one of a single package and one
 -- of several. These need cabal and GHC on the @PATH@, and take about four
 -- minutes.
@@ -20,7 +22,12 @@ import System.Directory
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
-import System.Process (CreateProcess (cwd), proc, readCreateProcessWithExitCode)
+import System.Process
+  ( CreateProcess (cwd)
+  , proc
+  , readCreateProcessWithExitCode
+  , readProcess
+  )
 import Test.Tasty (TestTree, defaultMain, localOption, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 import Test.Tasty.Runners (NumThreads (..))
@@ -35,6 +42,7 @@ main =
     , searchArea
     , haddock
     , repl
+    , semaphore
     , severalDiagnosis
     , severalSearch
     , severalHaddock
@@ -106,6 +114,29 @@ repl = testCase "a diagnosis of the repl, from source and keeping object code" .
   out `has` "objects, first:"
   out `has` "objects, later:"
   out `has` "Keeping object code"
+
+-- | What the tool says of @--semaphore@ depends on the cabal and the GHC
+-- on the @PATH@. Where they speak the same version of the protocol GHC
+-- takes its jobs from cabal and there is nothing to say. Where they don't,
+-- or GHC is too old to know of it, the build goes on one module at a time
+-- and the tool must say so.
+semaphore :: TestTree
+semaphore = testCase "whether --semaphore had GHC compile in parallel" . withProject $ \dir -> do
+  cabal <- version <$> readProcess "cabal" ["--numeric-version"] ""
+  ghc <- version <$> readProcess "ghc" ["--numeric-version"] ""
+  info <- readProcess "ghc" ["--info"] ""
+  -- Before 3.12 cabal has no such option.
+  when (cabal >= [3, 12]) $ do
+    out <- tune dir ["-j2", "--semaphore"]
+    let cabalSecond = cabal >= [3, 18]
+        ghcSecond = "Semaphore version" `isInfixOf` info
+    if
+      | ghc < [9, 8] -> out `has` "Note: GHC compiled one module at a time."
+      | cabalSecond == ghcSecond ->
+          assertBool ("a note where the two agree:\n" ++ out) . not $ "Note:" `isInfixOf` out
+      | otherwise -> out `has` "Note: --semaphore had no effect on this build. This cabal and this GHC"
+  where
+    version = map (read :: String -> Int) . words . map (\c -> if c == '.' then ' ' else c) . takeWhile (/= '\n')
 
 severalDiagnosis :: TestTree
 severalDiagnosis = testCase "several packages: a diagnosis of the build" . withProjects $ \dir -> do
