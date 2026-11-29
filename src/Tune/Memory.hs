@@ -8,6 +8,7 @@
 module Tune.Memory
   ( pageSize
   , withPeak
+  , residentPages
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -71,16 +72,21 @@ sample page group = do
     -- A process can end between the listing and the read.
     resident pid = do
       read' <- try . readFile' $ "/proc/" ++ pid ++ "/stat" :: IO (Either IOException String)
-      pure $ either (const Nothing) pages read'
-    -- The fields are "pid (name) state parent group ...". The name can
-    -- hold spaces and brackets, so count from the last closing bracket:
-    -- the group is the third field after it and the resident pages the
-    -- twenty-second.
-    pages stat = case words . afterName $ stat of
-      fields
-        | (_ : _ : grp : _) <- fields
-        , readMaybe grp == Just group
-        , (rss : _) <- drop 21 fields ->
-            readMaybe rss
-      _ -> Nothing
+      pure $ either (const Nothing) (residentPages group) read'
+
+-- | The resident pages of a process, from its @stat@ file, if it is in
+-- the group.
+--
+-- The fields are "pid (name) state parent group ...". The name can hold
+-- spaces and brackets, so count from the last closing bracket: the group
+-- is the third field after it and the resident pages the twenty-second.
+residentPages :: Integer -> String -> Maybe Integer
+residentPages group stat = case words . afterName $ stat of
+  fields
+    | (_ : _ : grp : _) <- fields
+    , readMaybe grp == Just group
+    , (rss : _) <- drop 21 fields ->
+        readMaybe rss
+  _ -> Nothing
+  where
     afterName = reverse . takeWhile (/= ')') . reverse

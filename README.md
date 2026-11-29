@@ -460,6 +460,20 @@ count of what GHC allocates between collections on the builds above agree:
   configured and 27.5 s for `-A64m`. The fixed sizes hold the whole 2 GB or
   1 GB; `-A64m` holds 0.9 GB. So `-A` is still the setting to tune.
 
+## Tests
+
+```
+$ cabal test unit
+$ cabal test smoke
+```
+
+`unit` covers the parts that need no build: the options, choosing among
+results, the settings and their file, reading GHC's statistics, and the
+scripts that stand in for the compiler and haddock, which it runs with a
+program in their place that prints its arguments. `smoke` runs the tool on a
+project of three modules, for the build, haddock and the repl. It needs
+cabal and GHC on the `PATH` and takes a minute or two.
+
 ## Limits
 
 - Each setting tried costs a clean build of the project.

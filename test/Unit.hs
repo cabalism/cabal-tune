@@ -1,0 +1,468 @@
+-- | Tests of the parts that don't need a build.
+module Main (main) where
+
+import Data.List (isInfixOf)
+import System.Directory
+  ( createDirectory
+  , doesFileExist
+  , getPermissions
+  , setOwnerExecutable
+  , setPermissions
+  )
+import System.Environment (getEnvironment)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process (CreateProcess (env), proc, readCreateProcess)
+import Test.Tasty (TestTree, defaultMain, testGroup)
+import Test.Tasty.HUnit (assertBool, testCase, (@?=))
+import Text.PrettyPrint (render)
+import Tune.Build
+  ( Area (..)
+  , Code (..)
+  , Config (..)
+  , GhcJobs (..)
+  , Parallel (..)
+  , Run (..)
+  , Scenario (..)
+  , compilerId
+  , configLabel
+  , ghcScript
+  , haddockScript
+  , semaphoreRefused
+  , withoutJobs
+  )
+import Tune.Memory (residentPages)
+import Tune.Options
+  ( Opts (..)
+  , Search (..)
+  , options
+  , size
+  , withoutCompiler
+  , withoutHaddock
+  )
+import Tune.Report
+  ( Row (..)
+  , beats
+  , choose
+  , configFile
+  , fits
+  , margin
+  , notes
+  , stanza
+  , table
+  )
+import Tune.Stats (Stats (..), gcShare, readStats)
+
+main :: IO ()
+main =
+  defaultMain . testGroup "cabal-tune" $
+    [ optionTests
+    , argumentTests
+    , labelTests
+    , planTests
+    , statsTests
+    , memoryTests
+    , chooseTests
+    , stanzaTests
+    , fileTests
+    , noteTests
+    , scriptTests
+    ]
+
+gigabyte, megabyte :: Integer
+gigabyte = 1024 * megabyte
+megabyte = 1024 * 1024
+
+optionTests :: TestTree
+optionTests =
+  testGroup
+    "options"
+    [ testCase "a search with a memory limit, then cabal's arguments" $ do
+        let parsed = options ["--search", "--max-memory", "8g", "-O0", "-j8", "all"]
+        fmap optSearch parsed @?= Right SearchAll
+        fmap optMemory parsed @?= Right (Just $ 8 * gigabyte)
+        fmap optArgs parsed @?= Right ["-O0", "-j8", "all"]
+    , testCase "no options is a diagnosis of the build" $ do
+        fmap optSearch (options []) @?= Right Diagnose
+        fmap optScenario (options []) @?= Right Build
+    , testCase "the scenarios" $ do
+        fmap optScenario (options ["--haddock", "all"]) @?= Right Haddock
+        fmap optScenario (options ["--repl"]) @?= Right Repl
+    , testCase "--write has a default name and takes another with =" $ do
+        fmap optWrite (options ["--write", "all"]) @?= Right (Just "cabal.tune.config")
+        fmap optWrite (options ["--write=mine.config"]) @?= Right (Just "mine.config")
+        fmap optArgs (options ["--write", "all"]) @?= Right ["all"]
+    , testCase "--write= without a name is refused" $
+        assertLeft $ options ["--write="]
+    , testCase "a count of runs must be positive" $ do
+        fmap optRuns (options ["--runs", "3"]) @?= Right (Just 3)
+        assertLeft $ options ["--runs", "0"]
+        assertLeft $ options ["--runs", "many"]
+    , testCase "sizes of areas" $ do
+        fmap optSizes (options ["--sizes", "16,32,64"]) @?= Right (Just [16, 32, 64])
+        assertLeft $ options ["--sizes", "16,,64"]
+    , testCase "a memory limit needs a unit" $ do
+        size "8g" @?= Just (8 * gigabyte)
+        size "8G" @?= Just (8 * gigabyte)
+        size "6000m" @?= Just (6000 * megabyte)
+        size "8" @?= Nothing
+        size "g" @?= Nothing
+        assertLeft $ options ["--max-memory", "lots"]
+    , testCase "after -- everything is cabal's" $
+        fmap optArgs (options ["--", "--search"]) @?= Right ["--search"]
+    , testCase "an option of ours after cabal's is left to cabal" $
+        fmap optArgs (options ["-O0", "--search"]) @?= Right ["-O0", "--search"]
+    ]
+  where
+    assertLeft = assertBool "expected a refusal" . either (const True) (const False)
+
+argumentTests :: TestTree
+argumentTests =
+  testGroup
+    "cabal's arguments"
+    [ testCase "the compiler is taken out, however it is given" $ do
+        withoutCompiler ["-O0", "-w", "ghc-9.10.3", "all"] @?= (Just "ghc-9.10.3", ["-O0", "all"])
+        withoutCompiler ["--with-compiler=/opt/ghc", "all"] @?= (Just "/opt/ghc", ["all"])
+        withoutCompiler ["--with-ghc", "ghc", "all"] @?= (Just "ghc", ["all"])
+        withoutCompiler ["-wghc-9.6.7"] @?= (Just "ghc-9.6.7", [])
+        withoutCompiler ["-O0", "all"] @?= (Nothing, ["-O0", "all"])
+    , testCase "haddock is taken out" $ do
+        withoutHaddock ["--with-haddock", "/opt/haddock", "all"] @?= (Just "/opt/haddock", ["all"])
+        withoutHaddock ["--with-haddock=h", "all"] @?= (Just "h", ["all"])
+        withoutHaddock ["all"] @?= (Nothing, ["all"])
+    , testCase "what says how to build in parallel is taken out" $
+        withoutJobs ["-O0", "-j8", "--semaphore", "--jobs=4", "all", "-j", "--no-semaphore"]
+          @?= ["-O0", "all"]
+    , testCase "-j among options for GHC goes, and the others stay" $ do
+        withoutJobs ["--ghc-options=-j8 -Wall", "all"] @?= ["--ghc-options=-Wall", "all"]
+        withoutJobs ["--ghc-options=-j8", "all"] @?= ["all"]
+        withoutJobs ["--ghc-options", "-j2 -O0", "all"] @?= ["--ghc-options=-O0", "all"]
+    , testCase "other arguments beginning -j are left" $
+        withoutJobs ["-jobs-are-not-this"] @?= ["-jobs-are-not-this"]
+    ]
+
+labelTests :: TestTree
+labelTests =
+  testGroup
+    "labels"
+    [ testCase "the build" $ do
+        configLabel (Config Build AsGiven AsConfigured Source) @?= "as configured"
+        configLabel (Config Build AsGiven (Megabytes 64) Source) @?= "-A64m"
+        configLabel (Config Build (Threads 8) (Megabytes 32) Source) @?= "-j8, GHC -j8, -A32m"
+        configLabel (Config Build (Semaphore 8) AsConfigured Source) @?= "-j8 --semaphore"
+    , testCase "haddock" $ do
+        configLabel (Config Haddock AsGiven AsConfigured Source) @?= "as configured"
+        configLabel (Config Haddock (Threads 4) (Megabytes 64) Source) @?= "haddock -j4, -A64m"
+    , testCase "the repl, from source and with object code" $ do
+        configLabel (Config Repl (Threads 8) (Megabytes 64) Source) @?= "repl -j8, -A64m"
+        configLabel (Config Repl AsGiven AsConfigured ObjectsFirst) @?= "objects, first"
+        configLabel (Config Repl (Threads 8) AsConfigured ObjectsLater) @?= "objects, later -j8"
+    ]
+
+planTests :: TestTree
+planTests =
+  testGroup
+    "what cabal says"
+    [ testCase "the compiler in a plan" $ do
+        compilerId "{\"cabal-version\":\"3.19\",\"compiler-id\":\"ghc-9.10.3\",\"os\":\"linux\"}"
+          @?= Just "ghc-9.10.3"
+        compilerId "{ \"compiler-id\" : \"ghc-10.0.0.20261109\" }" @?= Just "ghc-10.0.0.20261109"
+        compilerId "{\"os\":\"linux\"}" @?= Nothing
+    , testCase "a refused semaphore, from cabal and from GHC" $ do
+        assertBool "cabal's warning" . semaphoreRefused $
+          "Warning: Semaphore version mismatch (cabal-install uses v2, but ...)"
+        assertBool "GHC's warning" . semaphoreRefused $
+          "Failed to open -jsem semaphore: protocol version mismatch (got v1, supported v2)"
+        assertBool "an ordinary build" . not . semaphoreRefused $
+          "[1 of 2] Compiling A"
+    ]
+
+-- | What GHC writes with @+RTS -tFILE --machine-readable@, cut down.
+sample :: String
+sample =
+  unlines
+    [ "'ghc' '--make' +RTS '-A32m' '--machine-readable' "
+    , " [(\"bytes allocated\", \"2538984\")"
+    , " ,(\"num_GCs\", \"7\")"
+    , " ,(\"mut_wall_seconds\", \"3.5\")"
+    , " ,(\"GC_wall_seconds\", \"0.5\")"
+    , " ,(\"max_mem_in_use_bytes\", \"35651584\")"
+    , " ]"
+    ]
+
+statsTests :: TestTree
+statsTests =
+  testGroup
+    "GHC's statistics"
+    [ testCase "read from what GHC writes" $
+        readStats sample @?= Just (Stats 3.5 0.5 7 35651584 1)
+    , testCase "nothing from anything else" $ do
+        readStats "" @?= Nothing
+        readStats "'ghc' '--info'\n[(\"num_GCs\", \"7\")]" @?= Nothing
+    , testCase "added up: times and counts summed, the largest memory kept" $
+        Stats 3 1 10 500 1 <> Stats 2 1 5 900 2 @?= Stats 5 2 15 900 3
+    , testCase "the share of time collecting garbage" $ do
+        gcShare (Stats 3 1 0 0 1) @?= 0.25
+        gcShare mempty @?= 0
+    ]
+
+memoryTests :: TestTree
+memoryTests =
+  testGroup
+    "a process's memory"
+    [ testCase "its resident pages, when it is in the group" $
+        residentPages 4242 (stat "ghc" 4242 1500) @?= Just 1500
+    , testCase "nothing when it is in another group" $
+        residentPages 4242 (stat "ghc" 77 1500) @?= Nothing
+    , testCase "a name with spaces and brackets doesn't shift the fields" $
+        residentPages 4242 (stat "odd (name) 1 2 3" 4242 9) @?= Just 9
+    , testCase "nothing from a file cut short" $
+        residentPages 4242 "10 (ghc) S 1 4242" @?= Nothing
+    ]
+  where
+    -- The 52 fields of /proc/PID/stat, with zeros where we don't look.
+    stat :: String -> Integer -> Integer -> String
+    stat name grp rss =
+      unwords $
+        ["10", "(" ++ name ++ ")", "S", "1", show grp]
+          ++ replicate 18 "0"
+          ++ [show rss]
+          ++ replicate 28 "0"
+
+-- | A row of one build.
+built :: Config -> Double -> Maybe Integer -> Row
+built config secs peak' = Row config [run secs peak']
+
+run :: Double -> Maybe Integer -> Run
+run secs peak' = Run secs mempty peak' [] False
+
+asGiven :: Config
+asGiven = Config Build AsGiven AsConfigured Source
+
+threads :: Int -> Int -> Config
+threads n megabytes = Config Build (Threads n) (Megabytes megabytes) Source
+
+chooseTests :: TestTree
+chooseTests =
+  testGroup
+    "choosing"
+    [ testCase "the margin is 2% when the builds as configured agree" $
+        margin (Row asGiven [run 10 Nothing, run 10 Nothing]) @?= 0.02
+    , testCase "the margin is their spread as a share when that is more" $
+        margin (Row asGiven [run 9 Nothing, run 11 Nothing]) @?= 0.2
+    , testCase "one beats another only by more than the margin" $ do
+        assertBool "5 beats 10" $ beats 0.02 (built asGiven 5 Nothing) base
+        assertBool "9.9 doesn't beat 10" . not $ beats 0.02 (built asGiven 9.9 Nothing) base
+    , testCase "of those within the margin of the fastest, the least memory" $
+        rowConfig (choose Nothing base [fast, nearly, slower]) @?= rowConfig nearly
+    , testCase "nothing faster leaves the build as configured" $
+        rowConfig (choose Nothing base [built (threads 8 64) 10.5 (Just gigabyte)])
+          @?= asGiven
+    , testCase "within the margin of the build as configured is not faster" $
+        rowConfig (choose Nothing base [built (threads 8 64) 9.9 (Just gigabyte)])
+          @?= asGiven
+    , testCase "a limit leaves out what held more" $ do
+        assertBool "under" $ fits (Just gigabyte) slower
+        assertBool "over" . not $ fits (Just gigabyte) fast
+        assertBool "unknown memory fits" $ fits (Just gigabyte) (built asGiven 1 Nothing)
+        rowConfig (choose (Just gigabyte) base [fast, nearly, slower]) @?= rowConfig slower
+    , testCase "a limit nothing keeps to leaves the build as configured" $
+        rowConfig (choose (Just megabyte) base [fast, nearly, slower]) @?= asGiven
+    , testCase "without memory figures, the earliest within the margin" $
+        rowConfig
+          ( choose
+              Nothing
+              base
+              [built (threads 8 32) 5.05 Nothing, built (threads 8 64) 5 Nothing]
+          )
+          @?= threads 8 32
+    ]
+  where
+    base = built asGiven 10 (Just gigabyte)
+    fast = built (threads 8 128) 5 (Just $ 3 * gigabyte)
+    nearly = built (threads 8 64) 5.05 (Just $ 2 * gigabyte)
+    slower = built (threads 8 16) 6 (Just $ gigabyte `div` 2)
+
+stanzaTests :: TestTree
+stanzaTests =
+  testGroup
+    "settings"
+    [ testCase "threads and an area for the build" $
+        shown (threads 8 32)
+          @?= ["jobs: 8", "program-options", "  ghc-options: -j8 +RTS -A32m -RTS"]
+    , testCase "the semaphore and an area for the build" $
+        shown (Config Build (Semaphore 8) (Megabytes 64) Source)
+          @?= ["jobs: 8", "semaphore: True", "program-options", "  ghc-options: +RTS -A64m -RTS"]
+    , testCase "an area alone" $
+        shown (Config Build AsGiven (Megabytes 64) Source)
+          @?= ["program-options", "  ghc-options: +RTS -A64m -RTS"]
+    , testCase "threads alone" $
+        shown (Config Build (Threads 4) AsConfigured Source)
+          @?= ["jobs: 4", "program-options", "  ghc-options: -j4"]
+    , testCase "haddock" $
+        shown (Config Haddock (Threads 4) (Megabytes 32) Source)
+          @?= ["program-options", "  haddock-options: --optghc=-j4 +RTS -A32m -RTS"]
+    , testCase "the repl is a command line" $
+        shown (Config Repl (Threads 8) (Megabytes 32) Source)
+          @?= ["cabal repl --repl-options=-j8 --repl-options=\"+RTS -A32m -RTS\""]
+    , testCase "the repl keeping object code" $
+        shown (Config Repl (Threads 8) AsConfigured ObjectsFirst)
+          @?= ["cabal repl --repl-options=-fobject-code --repl-options=-j8"]
+    ]
+  where
+    shown = lines . render . stanza
+
+fileTests :: TestTree
+fileTests =
+  testGroup
+    "the file of settings"
+    [ testCase "a new file has a heading and the part searched" $
+        fmap lines (configFile Nothing (threads 8 32))
+          @?= Just (heading ++ buildPart)
+    , testCase "a search of haddock keeps the build's part" $
+        fmap lines (configFile (Just . unlines $ heading ++ buildPart) haddock)
+          @?= Just (heading ++ buildPart ++ haddockPart)
+    , testCase "a search of the build keeps haddock's part, and comes first" $
+        fmap lines (configFile (Just . unlines $ heading ++ haddockPart) (threads 8 32))
+          @?= Just (heading ++ buildPart ++ haddockPart)
+    , testCase "a part is replaced by a new search of the same" $
+        fmap lines (configFile (Just . unlines $ heading ++ buildPart ++ haddockPart) (threads 4 64))
+          @?= Just
+            ( heading
+                ++ ["-- cabal-tune: build", "jobs: 4", "program-options", "  ghc-options: -j4 +RTS -A64m -RTS"]
+                ++ haddockPart
+            )
+    , testCase "a file from before the parts were named is the build's" $
+        fmap lines (configFile (Just . unlines $ heading ++ drop 1 buildPart) haddock)
+          @?= Just (heading ++ buildPart ++ haddockPart)
+    , testCase "a file we didn't write is refused" $
+        configFile (Just "packages: .\n") haddock @?= Nothing
+    ]
+  where
+    haddock = Config Haddock (Threads 4) (Megabytes 32) Source
+    heading =
+      [ "-- Written by cabal-tune. Settings for this project on this machine."
+      , "-- Import it from cabal.project.local, and leave it out of version control."
+      ]
+    buildPart =
+      [ "-- cabal-tune: build"
+      , "jobs: 8"
+      , "program-options"
+      , "  ghc-options: -j8 +RTS -A32m -RTS"
+      ]
+    haddockPart =
+      [ "-- cabal-tune: haddock"
+      , "program-options"
+      , "  haddock-options: --optghc=-j4 +RTS -A32m -RTS"
+      ]
+
+noteTests :: TestTree
+noteTests =
+  testGroup
+    "notes on how GHC was run"
+    [ testCase "GHC compiling one module at a time" $
+        said [OneAtATime, OneAtATime] False `has` "one module at a time"
+    , testCase "the semaphore overridden by -j" $
+        said [SemaphoreOverridden, OwnThreads] False `has` "obeys the later"
+    , testCase "the semaphore refused" $
+        said [OneAtATime] True `has` "different versions of the semaphore protocol"
+    , testCase "nothing to say of a build that compiled in parallel" $ do
+        said [OwnThreads] False @?= ""
+        said [FromSemaphore] False @?= ""
+    , testCase "nothing to say of haddock" $
+        render (notes $ Row (Config Haddock AsGiven AsConfigured Source) [Run 1 mempty Nothing [OneAtATime] False])
+          @?= ""
+    , testCase "the table has a line for each row under its heading" $
+        length (lines . render $ table [built asGiven 10 Nothing, built (threads 8 64) 5 Nothing])
+          @?= 3
+    ]
+  where
+    said jobs refused = render . notes $ Row asGiven [Run 1 mempty Nothing jobs refused]
+    has text part = assertBool ("expected " ++ show part ++ " in " ++ show text) $ part `isInfixOf` text
+
+-- | The scripts that stand in for the compiler and haddock, run with a
+-- program in their place that prints its arguments one to a line.
+scriptTests :: TestTree
+scriptTests =
+  testGroup
+    "the scripts"
+    [ testCase "a compiler making a component gets the threads and the area, last" $
+        withScripts $ \dir ghc _ -> do
+          out <- run' dir ghc [("CABAL_TUNE_JOBS", "-j8"), ("CABAL_TUNE_RTS", "-A64m")] ["--make", "-jsem", "s", "A.hs"]
+          take 4 out @?= ["--make", "-jsem", "s", "A.hs"]
+          take 3 (drop 4 out) @?= ["-j8", "+RTS", "-A64m"]
+          drop (length out - 2) out @?= ["--machine-readable", "-RTS"]
+          noted dir >>= (@?= ["threads"])
+    , testCase "it notes a compiler that takes jobs from the semaphore" $
+        withScripts $ \dir ghc _ -> do
+          _ <- run' dir ghc [] ["--make", "-jsem", "s", "A.hs"]
+          noted dir >>= (@?= ["semaphore"])
+    , testCase "it notes -j after the semaphore as overriding it" $
+        withScripts $ \dir ghc _ -> do
+          _ <- run' dir ghc [] ["--make", "-jsem", "s", "-j4", "A.hs"]
+          noted dir >>= (@?= ["overridden"])
+    , testCase "it notes a compiler told nothing as compiling one at a time" $
+        withScripts $ \dir ghc _ -> do
+          _ <- run' dir ghc [] ["--make", "A.hs"]
+          noted dir >>= (@?= ["serial"])
+    , testCase "it reads a file of arguments" $
+        withScripts $ \dir ghc _ -> do
+          writeFile (dir </> "args") "--make\n-j4\nA.hs\n"
+          _ <- run' dir ghc [] ['@' : dir </> "args"]
+          noted dir >>= (@?= ["threads"])
+    , testCase "a compiler asked something else gets no threads and isn't noted" $
+        withScripts $ \dir ghc _ -> do
+          out <- run' dir ghc [("CABAL_TUNE_JOBS", "-j8")] ["--info"]
+          take 2 out @?= ["--info", "+RTS"]
+          noted dir >>= (@?= [])
+    , testCase "a compiler started for the repl gets the threads" $
+        withScripts $ \dir ghc _ -> do
+          out <- run' dir ghc [("CABAL_TUNE_JOBS", "-j8")] ["--interactive", "A.hs"]
+          take 3 out @?= ["--interactive", "A.hs", "-j8"]
+    , testCase "outside a timed build the compiler is run as it is" $
+        withScripts $ \dir ghc _ -> do
+          base <- getEnvironment
+          out <- lines <$> readCreateProcess (proc ghc ["--make", "A.hs"]){env = Just $ without base} ""
+          out @?= ["--make", "A.hs"]
+          doesFileExist (dir </> "stats.jobs") >>= (@?= False)
+    , testCase "haddock writing documentation gets the threads and the area" $
+        withScripts $ \dir _ haddock -> do
+          writeFile (dir </> "args") "--html\n"
+          let arg = '@' : dir </> "args"
+          out <-
+            run'
+              dir
+              haddock
+              [("CABAL_TUNE_HADDOCK_JOBS", "--optghc=-j4"), ("CABAL_TUNE_HADDOCK_RTS", "-A32m")]
+              [arg]
+          take 4 out @?= [arg, "--optghc=-j4", "+RTS", "-A32m"]
+    , testCase "haddock asked its version gets no threads" $
+        withScripts $ \dir _ haddock -> do
+          out <- run' dir haddock [("CABAL_TUNE_HADDOCK_JOBS", "--optghc=-j4")] ["--version"]
+          take 2 out @?= ["--version", "+RTS"]
+    ]
+  where
+    ours = ["CABAL_TUNE_STATS", "CABAL_TUNE_JOBS", "CABAL_TUNE_RTS", "CABAL_TUNE_HADDOCK_JOBS", "CABAL_TUNE_HADDOCK_RTS"]
+    without = filter ((`notElem` ours) . fst)
+    -- Run a script as a timed build does, and give the arguments the
+    -- program in the compiler's place was handed.
+    run' dir script vars args = do
+      base <- getEnvironment
+      let stats = ("CABAL_TUNE_STATS", dir </> "stats")
+      lines <$> readCreateProcess (proc script args){env = Just $ stats : vars ++ without base} ""
+    noted dir = do
+      there <- doesFileExist $ dir </> "stats.jobs"
+      if there then lines <$> readFile (dir </> "stats.jobs") else pure []
+    withScripts act = withSystemTempDirectory "cabal-tune-test" $ \dir -> do
+      createDirectory $ dir </> "stats"
+      let echo = dir </> "echo-arguments"
+          ghc = dir </> "ghc"
+          haddock = dir </> "haddock"
+      executable echo "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
+      executable ghc $ ghcScript echo
+      executable haddock $ haddockScript echo
+      act dir ghc haddock :: IO ()
+    executable file text = do
+      writeFile file text
+      perms <- getPermissions file
+      setPermissions file $ setOwnerExecutable True perms

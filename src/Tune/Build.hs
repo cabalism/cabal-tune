@@ -16,6 +16,12 @@ module Tune.Build
   , findHaddock
   , prepare
   , measure
+
+    -- * Parts, for testing
+  , compilerId
+  , semaphoreRefused
+  , ghcScript
+  , haddockScript
   ) where
 
 import Control.Exception (onException)
