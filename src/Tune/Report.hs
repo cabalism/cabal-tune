@@ -464,8 +464,9 @@ replSummary budget (source, sources) (first, firsts) laters =
       AsGiven -> empty
       parallel ->
         vcat
-          [ text "To have it without the options, put this in a file named .ghci in"
-          , text "the package's directory. It can't set the area" <> took <> text ":"
+          [ text "To have it without the options, put this in a file named .ghci where"
+          , text "GHCi starts: the package's directory, or the project's for a multi-repl"
+          , text "of several targets. It can't set the area" <> took <> text ":"
           , text ""
           , nest 2 . vcat . map text $ commands
           ]
