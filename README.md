@@ -260,6 +260,11 @@ file reach the repl as well as the build. If the settings from a search of
 the build are in `ghc-options` there, the repl already has those, and they
 are usually close to what a search of the repl finds.
 
+A `.ghci` file can hold two of the three settings, `:set -j8` and
+`:set -fobject-code`, if it is in the package's own directory, which is where
+cabal starts GHCi; one at the root of a project of several packages isn't
+read. It can't hold the area: GHCi rejects `:set +RTS -A32m -RTS`.
+
 ## What to expect
 
 On the cabal repository, GHC 10.0, 24 cores and 61 GB:
