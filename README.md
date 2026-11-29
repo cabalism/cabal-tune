@@ -224,14 +224,18 @@ ready, and times that. Everything the targets depend on is built by a first
 start that isn't timed. The search tries eight threads for GHCi with a 64 MB
 area, then the areas either side, then four threads.
 
-Two things to know about what this measures:
+What this measures, and what it leaves out:
 
-- The targets' own modules are loaded from source every time, because the
-  tool's build directory never has object code for them. That is what
-  happens in a project that hasn't been built, or for the modules edited
-  since and those that import them. When object code is there and up to
-  date GHCi loads it instead, and the same library started in 0.8 s whatever
-  the settings.
+- The targets' own modules are loaded from source every time. That is what
+  `cabal repl` does ordinarily, and `cabal build` beforehand doesn't change
+  it: GHCi doesn't use the object code a build leaves. The same library
+  started in 5.5 s before a build and after one.
+- Object code that GHCi writes for itself is another matter, and a bigger
+  gain than any setting here. With `--repl-options=-fobject-code` the first
+  start compiles every module, 12.4 s for that library, or 4.4 s with eight
+  threads and a 64 MB area. Later starts then load the object code in 0.8 s,
+  with or without the option, and after an edit only the changed modules are
+  compiled again. The tool doesn't time this.
 - `:reload` after an edit to one module took under 0.1 s by hand, with
   nothing to tune, and isn't timed.
 
