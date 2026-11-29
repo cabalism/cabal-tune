@@ -44,12 +44,14 @@ import Tune.Report
   ( Row (..)
   , beats
   , choose
+  , lighter
   , configFile
   , fits
   , margin
   , notes
   , stanza
   , table
+  , verdict
   )
 import Tune.Stats (Stats (..), gcShare, readStats)
 
@@ -276,8 +278,33 @@ chooseTests =
               [built (threads 8 32) 5.05 Nothing, built (threads 8 64) 5 Nothing]
           )
           @?= threads 8 32
+    , testCase "a little slower for much less memory is offered as well" $ do
+        -- The search of pandoc: -A128m is chosen, within the margin of
+        -- the fastest, and -A32m is 3% slower for 1.2 GB less.
+        rowConfig (choose Nothing pandoc tried) @?= threads 8 128
+        fmap rowConfig (lighter Nothing pandoc tried) @?= Just (threads 8 32)
+    , testCase "nothing is offered when the saving in memory is small" $
+        fmap rowConfig (lighter Nothing base [nearly, built (threads 8 32) 5.1 (Just $ 1800 * megabyte)])
+          @?= Nothing
+    , testCase "nothing is offered that is more than 5% slower" $
+        fmap rowConfig (lighter Nothing base [fast, nearly, slower]) @?= Nothing
+    , testCase "what is offered keeps to the limit" $
+        fmap rowConfig (lighter (Just $ 1800 * megabyte) pandoc tried) @?= Nothing
+    , testCase "the report gives the settings offered" $ do
+        let said = render $ verdict Nothing Nothing pandoc tried
+        assertBool said $ "Or, to hold less memory, use -j8, GHC -j8, -A32m:" `isInfixOf` said
+        assertBool said $ "34.5 s, 3% slower, holding 1.7 GB at once, 1.2 GB less." `isInfixOf` said
+        assertBool said $ "ghc-options: -j8 +RTS -A32m -RTS" `isInfixOf` said
     ]
   where
+    pandoc = built asGiven 78.2 (Just $ 1400 * megabyte)
+    tried =
+      [ built (threads 8 64) 34.0 (Just $ 2048 * megabyte)
+      , built (Config Build (Semaphore 8) (Megabytes 64) Source) 37.7 (Just $ 1900 * megabyte)
+      , built (threads 8 32) 34.5 (Just $ 1741 * megabyte)
+      , built (threads 8 128) 33.5 (Just $ 2970 * megabyte)
+      , built (threads 24 64) 32.9 (Just $ 3277 * megabyte)
+      ]
     base = built asGiven 10 (Just gigabyte)
     fast = built (threads 8 128) 5 (Just $ 3 * gigabyte)
     nearly = built (threads 8 64) 5.05 (Just $ 2 * gigabyte)

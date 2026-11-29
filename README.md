@@ -117,7 +117,9 @@ what trying every combination would take dozens to find.
 It takes a difference for real only if it is more than 2% of the build's
 time, or more than the spread between the builds as given if that is larger.
 Of the settings that build within that margin of the fastest it recommends
-the one that held the least memory.
+the one that held the least memory. If other settings took no more than 5%
+longer and held a fifth less memory or better, it gives those as well, with
+what they cost in time and save in memory.
 
 The setting it recommends goes in `cabal.project.local`, or under
 `program-default-options` in cabal's configuration file to apply to every

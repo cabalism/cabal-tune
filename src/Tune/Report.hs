@@ -9,6 +9,7 @@ module Tune.Report
   , margin
   , beats
   , choose
+  , lighter
   , fits
   , diagnosis
   , table
@@ -99,6 +100,26 @@ choose budget base rows =
         && beats noise r base
         && seconds r <= (1 + noise) * best
     noise = margin base
+
+-- | Settings that hold a good deal less memory than those chosen for
+-- little more time, if there are any: of the rows that fit in the memory
+-- allowed, beat the build as configured, take no more than 5% longer than
+-- the chosen row and hold at most four fifths of its memory, the one that
+-- holds the least.
+--
+-- The choice keeps to the margin of the fastest, and a row just outside
+-- it can cost far less memory. This is that row.
+lighter :: Maybe Integer -> Row -> [Row] -> Maybe Row
+lighter budget base rows = do
+  most <- peak chosen
+  let good r =
+        fits budget r
+          && beats (margin base) r base
+          && seconds r <= 1.05 * seconds chosen
+          && maybe False (\held -> 5 * held <= 4 * most) (peak r)
+  listToMaybe . sortOn (fromMaybe 0 . peak) . filter good $ rows
+  where
+    chosen = choose budget base rows
 
 -- | Whether a row's builds kept within the memory allowed.
 fits :: Maybe Integer -> Row -> Bool
@@ -230,6 +251,7 @@ verdict written budget base rows
         , overBudget
         , text ""
         , use
+        , maybe empty (\row -> text "" $$ instead row) (lighter budget base rows)
         , text ""
         , afterwards
         ]
@@ -246,6 +268,27 @@ verdict written budget base rows
           , text (megabytes after) <> text "."
           ]
       _ -> empty
+    -- Settings that cost less memory, with what they give up.
+    instead row =
+      vcat
+        [ text "Or, to hold less memory, use" <+> (text (configLabel $ rowConfig row) <> text ":")
+        , nest 2 . hsep $
+            [ text (fixed 1 $ seconds row)
+            , text "s,"
+            , text (percent $ seconds row / seconds chosen - 1)
+            , text "slower,"
+            , maybe empty saving ((,) <$> peak chosen <*> peak row)
+            ]
+        , nest 2 . stanza $ rowConfig row
+        ]
+    saving (most, held) =
+      hsep
+        [ text "holding"
+        , text (megabytes held)
+        , text "at once,"
+        , text (megabytes $ most - held)
+        , text "less."
+        ]
     overBudget = case budget of
       Just allowed
         | any (not . fits budget) rows ->
