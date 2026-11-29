@@ -2,6 +2,7 @@
 module Tune.Build
   ( Setup (..)
   , Area (..)
+  , Scenario (..)
   , Parallel (..)
   , Config (..)
   , configLabel
@@ -11,6 +12,7 @@ module Tune.Build
   , areaLabel
   , areaFlag
   , findCompiler
+  , findHaddock
   , prepare
   , measure
   ) where
@@ -19,7 +21,7 @@ import Control.Exception (onException)
 import Control.Monad (unless, when)
 import Data.Char (isDigit, isSpace)
 import Data.List (isInfixOf, isPrefixOf, stripPrefix, tails)
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import GHC.Clock (getMonotonicTime)
 import System.Directory
   ( createDirectoryIfMissing
@@ -53,6 +55,8 @@ data Setup = Setup
   { setupCabal :: FilePath
   , setupGhc :: FilePath
   -- ^ The project's compiler.
+  , setupHaddock :: Maybe FilePath
+  -- ^ The haddock that goes with the compiler, when documenting.
   , setupWork :: FilePath
   -- ^ A directory of our own for the wrapper, the builds and the statistics.
   , setupArgs :: [String]
@@ -76,28 +80,44 @@ areaFlag = \case
   AsConfigured -> ""
   Megabytes n -> "-A" ++ show n ++ "m"
 
+-- | What is run and timed.
+data Scenario
+  = -- | @cabal build@, from clean.
+    Build
+  | -- | @cabal haddock@, with everything it needs already built.
+    Haddock
+  deriving (Eq, Show)
+
 -- | How a build is run in parallel.
 data Parallel
   = -- | As the arguments for cabal and the project say.
     AsGiven
   | -- | So many jobs, shared between cabal and every GHC by a semaphore.
     Semaphore Int
-  | -- | So many packages at once, and as many threads in each GHC.
+  | -- | So many packages at once, and as many threads in each GHC. For
+    -- haddock, so many threads in each haddock, with cabal's jobs left as
+    -- given.
     Threads Int
   deriving (Eq, Show)
 
 -- | What a build is run with.
 data Config = Config
-  { configParallel :: Parallel
+  { configScenario :: Scenario
+  , configParallel :: Parallel
   , configArea :: Area
   }
   deriving (Eq, Show)
 
 configLabel :: Config -> String
-configLabel (Config parallel area) = case (parallel, area) of
-  (AsGiven, _) -> areaLabel area
-  (Semaphore n, _) -> "-j" ++ show n ++ " --semaphore" ++ with
-  (Threads n, _) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
+configLabel (Config scenario parallel area) = case (scenario, parallel) of
+  (Build, AsGiven) -> areaLabel area
+  (Haddock, AsGiven) -> case area of
+    AsConfigured -> areaLabel area
+    Megabytes _ -> "haddock " ++ areaFlag area
+  (Build, Semaphore n) -> "-j" ++ show n ++ " --semaphore" ++ with
+  (Build, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
+  (Haddock, Semaphore n) -> "haddock -j" ++ show n ++ with
+  (Haddock, Threads n) -> "haddock -j" ++ show n ++ with
   where
     with = case area of
       AsConfigured -> ""
@@ -236,9 +256,10 @@ firstJustM _ [] = pure Nothing
 firstJustM f (x : xs) = f x >>= maybe (firstJustM f xs) (pure . Just)
 
 -- | Write the wrapper scripts, and build anything from outside the project
--- that isn't built yet so that it isn't timed.
-prepare :: Setup -> IO (Either String ())
-prepare setup = do
+-- that isn't built yet so that it isn't timed. For haddock, build and
+-- document everything once: later runs then document the targets alone.
+prepare :: Scenario -> Setup -> IO (Either String ())
+prepare scenario setup = do
   createDirectoryIfMissing True $ binDir setup
   pkg <- findGhcPkg $ setupGhc setup
   case pkg of
@@ -246,45 +267,66 @@ prepare setup = do
     Just ghcPkg -> do
       script (wrapper setup) $ ghcScript (setupGhc setup)
       script (binDir setup </> "ghc-pkg") $ plainScript ghcPkg
+      mapM_ (script (haddockWrapper setup) . haddockScript) $ setupHaddock setup
       clean setup
-      (code, out, err) <- cabalBuild setup ["--dry-run", "-v1"]
+      (code, out, err) <- cabalRun Build setup ["--dry-run", "-v1"]
       if code /= ExitSuccess
         then pure . Left $ out ++ err
-        else do
-          when ("requires " `isInfixOf` out) $ do
-            putStrLn "Building dependencies first, untimed."
-            _ <- cabalBuild setup ["--only-dependencies", "-v0"]
-            pure ()
-          pure $ Right ()
+        else case scenario of
+          Build -> do
+            when ("requires " `isInfixOf` out) $ do
+              putStrLn "Building dependencies first, untimed."
+              _ <- cabalRun Build setup ["--only-dependencies", "-v0"]
+              pure ()
+            pure $ Right ()
+          Haddock -> do
+            putStrLn "Building and documenting once first, untimed."
+            (first, said, failed) <- cabalRun Haddock setup ["-v0"]
+            pure $
+              if first == ExitSuccess
+                then Right ()
+                else Left . unlines . lastN 20 . lines $ said ++ failed
 
--- | One clean build.
+-- | One clean build, or one run of haddock over what is already built.
 measure :: Setup -> Config -> IO (Either String Run)
-measure given (Config parallel area) = do
+measure given (Config scenario parallel area) = do
   let setup = given{setupArgs = parallelArgs}
-      parallelArgs = case parallel of
-        AsGiven -> setupArgs given
-        Semaphore n -> withoutJobs (setupArgs given) ++ ["-j" ++ show n, "--semaphore"]
-        Threads n -> withoutJobs (setupArgs given) ++ ["-j" ++ show n]
+      parallelArgs = case (scenario, parallel) of
+        (Build, Semaphore n) -> withoutJobs (setupArgs given) ++ ["-j" ++ show n, "--semaphore"]
+        (Build, Threads n) -> withoutJobs (setupArgs given) ++ ["-j" ++ show n]
+        _ -> setupArgs given
       -- Given to GHC last by the script, so that it wins over any other.
-      ghcJobs = case parallel of
-        Threads n -> "-j" ++ show n
+      ghcJobs = case (scenario, parallel) of
+        (Build, Threads n) -> "-j" ++ show n
         _ -> ""
-  clean setup
+      -- Given by the script and not as haddock-options, a change to which
+      -- has cabal document the project's other packages again.
+      haddockJobs = case (scenario, parallel) of
+        (Haddock, Threads n) -> "--optghc=-j" ++ show n
+        (Haddock, Semaphore n) -> "--optghc=-j" ++ show n
+        _ -> ""
+      forGhc = if scenario == Build then areaFlag area else ""
+      forHaddock = if scenario == Haddock then areaFlag area else ""
+  case scenario of
+    Build -> clean setup
+    Haddock -> cleanStats setup
   createDirectoryIfMissing True $ statsDir setup
-  (planned, out, err) <- cabalBuild setup ["--dry-run", "-v0"]
+  (planned, out, err) <- cabalRun scenario setup ["--dry-run", "-v0"]
   if planned /= ExitSuccess
     then pure . Left $ out ++ err
     else do
       base <- getEnvironment
       let vars =
-            [ ("CABAL_TUNE_RTS", areaFlag area)
+            [ ("CABAL_TUNE_RTS", forGhc)
             , ("CABAL_TUNE_JOBS", ghcJobs)
+            , ("CABAL_TUNE_HADDOCK_RTS", forHaddock)
+            , ("CABAL_TUNE_HADDOCK_JOBS", haddockJobs)
             , ("CABAL_TUNE_STATS", statsDir setup)
             ]
           build =
             -- Not @-v0@, which hides cabal's warnings. The output goes
             -- to a file.
-            (proc (setupCabal setup) (buildArgs setup ["-v1"]))
+            (proc (setupCabal setup) (cabalArgs scenario setup ["-v1"]))
               { env = Just $ vars ++ filter ((`notElem` map fst vars) . fst) base
               , -- A group of its own, to tell its processes from others.
                 create_group = True
@@ -337,33 +379,78 @@ semaphoreRefused said =
 lastN :: Int -> [a] -> [a]
 lastN n xs = drop (length xs - n) xs
 
-binDir, buildDir, statsDir, jobsFile, wrapper :: Setup -> FilePath
+binDir, buildDir, statsDir, jobsFile, wrapper, haddockWrapper :: Setup -> FilePath
 binDir setup = setupWork setup </> "bin"
 buildDir setup = setupWork setup </> "build"
 statsDir setup = setupWork setup </> "stats"
 jobsFile setup = statsDir setup ++ ".jobs"
 wrapper setup = binDir setup </> "ghc"
+haddockWrapper setup = binDir setup </> "haddock"
 
-buildArgs :: Setup -> [String] -> [String]
-buildArgs setup extra =
-  ["build", "--builddir=" ++ buildDir setup, "-w", wrapper setup]
+cabalArgs :: Scenario -> Setup -> [String] -> [String]
+cabalArgs scenario setup extra =
+  command
+    ++ ["--builddir=" ++ buildDir setup, "-w", wrapper setup]
     ++ extra
     ++ setupArgs setup
+  where
+    command = case scenario of
+      Build -> ["build"]
+      Haddock -> ["haddock", "--with-haddock=" ++ haddockWrapper setup]
 
-cabalBuild :: Setup -> [String] -> IO (ExitCode, String, String)
-cabalBuild setup extra =
-  readProcessWithExitCode (setupCabal setup) (buildArgs setup extra) ""
+cabalRun :: Scenario -> Setup -> [String] -> IO (ExitCode, String, String)
+cabalRun scenario setup extra =
+  readProcessWithExitCode (setupCabal setup) (cabalArgs scenario setup extra) ""
 
 -- | Remove the last build and its statistics.
 clean :: Setup -> IO ()
-clean setup = do
-  mapM_ remove [buildDir setup, statsDir setup]
+clean setup = removeDir (buildDir setup) >> cleanStats setup
+
+-- | Remove the statistics of the last build or run.
+cleanStats :: Setup -> IO ()
+cleanStats setup = do
+  removeDir $ statsDir setup
   listed <- doesFileExist $ jobsFile setup
   when listed . removeFile $ jobsFile setup
+
+removeDir :: FilePath -> IO ()
+removeDir dir = do
+  there <- doesDirectoryExist dir
+  when there $ removeDirectoryRecursive dir
+
+-- | The haddock that goes with a compiler: the one given, or else one
+-- beside the compiler that says it is for the same version of GHC.
+findHaddock :: FilePath -> Maybe FilePath -> IO (Either String FilePath)
+findHaddock ghc = \case
+  Just given -> do
+    found <- if '/' `elem` given then pure (Just given) else findExecutable given
+    pure $ maybe (Left $ "can't find the haddock " ++ given) Right found
+  Nothing -> do
+    version <- numeric ghc ["--numeric-version"]
+    found <- firstJustM (matching version) candidates
+    pure $ maybe (Left missing) Right found
   where
-    remove dir = do
-      there <- doesDirectoryExist dir
-      when there $ removeDirectoryRecursive dir
+    dir = takeDirectory ghc
+    suffix = fromMaybe "" . stripPrefix "ghc" . takeFileName $ ghc
+    candidates =
+      [ dir </> "haddock" ++ suffix
+      , dir </> "haddock-ghc" ++ suffix
+      , dir </> "haddock"
+      ]
+    numeric program args = do
+      there <- doesFileExist program
+      if there
+        then do
+          (code, out, _) <- readProcessWithExitCode program args ""
+          pure $ if code == ExitSuccess then Just (filter (not . isSpace) out) else Nothing
+        else pure Nothing
+    matching version program = do
+      theirs <- numeric program ["--ghc-version"]
+      pure $ if isJust version && theirs == version then Just program else Nothing
+    missing =
+      "can't find a haddock for this compiler beside "
+        ++ ghc
+        ++ "; say where it is with --with-haddock"
 
 -- | The @ghc-pkg@ that goes with a compiler: beside it, with the same
 -- suffix, which is where cabal looks.
@@ -427,6 +514,26 @@ ghcScript ghc =
     , "    \"-t$(mktemp \"$CABAL_TUNE_STATS/XXXXXXXX\")\" --machine-readable -RTS"
     , "else"
     , "  exec " ++ quote ghc ++ " \"$@\""
+    , "fi"
+    ]
+
+-- | Runs haddock with the settings under test, when it is given a file
+-- of arguments, which is how cabal has it write documentation, and has it
+-- write its statistics as the compiler does.
+haddockScript :: FilePath -> String
+haddockScript haddock =
+  unlines
+    [ "#!/bin/sh"
+    , "# Written by cabal-tune."
+    , "if [ -n \"$CABAL_TUNE_STATS\" ]; then"
+    , "  ours="
+    , "  for a in \"$@\"; do"
+    , "    case \"$a\" in @*) ours=$CABAL_TUNE_HADDOCK_JOBS ;; esac"
+    , "  done"
+    , "  exec " ++ quote haddock ++ " \"$@\" $ours +RTS $CABAL_TUNE_HADDOCK_RTS \\"
+    , "    \"-t$(mktemp \"$CABAL_TUNE_STATS/XXXXXXXX\")\" --machine-readable -RTS"
+    , "else"
+    , "  exec " ++ quote haddock ++ " \"$@\""
     , "fi"
     ]
 

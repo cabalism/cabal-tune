@@ -49,6 +49,8 @@ puts in its own.
 
 - `--search`: try other numbers of jobs, GHC compiling in parallel by cabal's
   semaphore or with threads of its own, and larger allocation areas.
+- `--haddock`: time `cabal haddock` in place of `cabal build`, and with a
+  search try threads and areas for haddock. See below.
 - `--search-area`: try larger allocation areas only, leaving the jobs and the
   rest as the arguments have them.
 - `--max-memory SIZE`: leave out settings under which the build held more
@@ -136,6 +138,58 @@ configured. cabal leaves `-j` and runtime options out of what it compares
 when deciding whether to configure a package again, which is why they don't
 change package identities, and it goes on using the values from last time.
 Run `cabal clean` after adding, changing or removing them.
+
+## Haddock
+
+None of the build's settings reach haddock: not `-j` in `ghc-options`, not
+the area, not the semaphore. Haddock takes its own, through
+`haddock-options`, and with them runs in about half the time.
+
+```
+$ cabal-tune --haddock --search -O0 Cabal
+Building and documenting once first, untimed.
+as configured: 7.4 s
+haddock -j4, -A64m: 4.0 s
+haddock -j4, -A32m: 4.0 s
+haddock -j4, -A128m: 4.0 s
+haddock -j4, -A16m: 4.5 s
+haddock -j8, -A32m: 4.1 s
+as configured: 7.4 s
+
+Use haddock -j4, -A32m:
+  4.0 s against 7.4 s as configured, 45% faster.
+  The largest process grows from 531 MB to 584 MB.
+  The most memory held at once goes from 820 MB to 872 MB.
+
+To use it for this project on this machine, add to cabal.project.local:
+  program-options
+    haddock-options: --optghc=-j4 +RTS -A32m -RTS
+```
+
+It builds and documents everything once, untimed, and then times
+`cabal haddock` on the targets, which documents them again each time. The
+search tries four threads for the GHC inside haddock with a 64 MB area, then
+the areas either side, then eight threads, and with `--max-memory` goes on to
+smaller areas and fewer threads when nothing fits. cabal's own `-j` is left
+as you gave it. `--search-area` tries areas only.
+
+With `--write` the settings for the build and for haddock go in the same
+file, each under a line that names it, and a search of one leaves the other's
+as they were:
+
+```
+-- cabal-tune: build
+jobs: 8
+program-options
+  ghc-options: -j8 +RTS -A32m -RTS
+-- cabal-tune: haddock
+program-options
+  haddock-options: --optghc=-j4 +RTS -A32m -RTS
+```
+
+A change to `haddock-options` takes effect at once, unlike one to
+`ghc-options`, and the first `cabal haddock` after it documents the project's
+other packages again.
 
 ## What to expect
 
@@ -315,9 +369,9 @@ count of what GHC allocates between collections on the builds above agree:
   count (`-qn`, `-qg`) only made builds slower.
 - Memory is added up from `/proc`, so on Linux only. Elsewhere the search
   runs but `--max-memory` has nothing to go on.
-- It times a clean build. Settings for `cabal haddock` are not searched; by
-  hand, the same threads and area given through `haddock-options` roughly
-  halved it.
+- It times a clean build or a haddock run. Starting the repl is not
+  searched; by hand, GHC threads and a larger area took 60% off it when the
+  modules had to be interpreted. Rebuilds after an edit had nothing to tune.
 - The answer is for one machine, one compiler and one set of build options.
 - Tried with cabal 3.2 to 3.18 and GHC 8.10 to 9.14, on small packages. It
   needs a POSIX shell for the script that stands in for the compiler, so not

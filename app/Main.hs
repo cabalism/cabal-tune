@@ -13,7 +13,7 @@ import System.Directory
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (die)
 import System.FilePath (takeDirectory, (</>))
-import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
+import System.IO (BufferMode (LineBuffering), hSetBuffering, readFile', stdout)
 import Text.PrettyPrint (Doc, empty, render, text, vcat)
 import Text.Read (readMaybe)
 import Tune.Build
@@ -21,9 +21,11 @@ import Tune.Build
   , Config (..)
   , Parallel (..)
   , Run (..)
+  , Scenario (..)
   , Setup (..)
   , configLabel
   , findCompiler
+  , findHaddock
   , measure
   , prepare
   )
@@ -55,6 +57,7 @@ data Search
 
 data Opts = Opts
   { optSearch :: Search
+  , optScenario :: Scenario
   , optRuns :: Maybe Int
   , optSizes :: Maybe [Int]
   , optMemory :: Maybe Integer
@@ -73,6 +76,8 @@ usage =
     , "collecting garbage. With --search, repeat the build with other settings"
     , "and say which to use."
     , ""
+    , "  --haddock         time cabal haddock in place of cabal build, and"
+    , "                    with a search try threads and areas for haddock"
     , "  --search          try other numbers of jobs, GHC compiling in parallel"
     , "                    by cabal's semaphore or with threads of its own, and"
     , "                    larger allocation areas (GHC's -A setting)"
@@ -100,9 +105,10 @@ usage =
     ]
 
 options :: [String] -> Either String Opts
-options = go (Opts Diagnose Nothing Nothing Nothing Nothing Nothing Nothing [])
+options = go (Opts Diagnose Build Nothing Nothing Nothing Nothing Nothing Nothing [])
   where
     go o = \case
+      "--haddock" : rest -> go o{optScenario = Haddock} rest
       "--search" : rest -> go o{optSearch = SearchAll} rest
       "--search-area" : rest -> go o{optSearch = SearchArea} rest
       "--max-memory" : m : rest
@@ -155,6 +161,16 @@ withoutCompiler = \case
       listToMaybe . filter (not . null) . mapMaybe (`stripPrefix` arg) $
         ["--with-compiler=", "--with-ghc=", "-w"]
 
+-- | Take cabal's option for haddock out of its arguments.
+withoutHaddock :: [String] -> (Maybe FilePath, [String])
+withoutHaddock = \case
+  [] -> (Nothing, [])
+  "--with-haddock" : haddock : rest -> (Just haddock, snd $ withoutHaddock rest)
+  arg : rest
+    | Just haddock <- stripPrefix "--with-haddock=" arg ->
+        (Just haddock, snd $ withoutHaddock rest)
+    | otherwise -> (arg :) <$> withoutHaddock rest
+
 splitOn :: Char -> String -> [String]
 splitOn c s = case break (== c) s of
   (a, _ : rest) -> a : splitOn c rest
@@ -185,44 +201,50 @@ main = do
   root <- projectRoot =<< getCurrentDirectory
   work <- makeAbsolute . fromMaybe (root </> "dist-newstyle" </> "tune") . optWork $ opts
   -- A compiler among cabal's arguments would take the place of our wrapper.
-  let (theirs, rest) = withoutCompiler $ optArgs opts
+  let (theirs, others) = withoutCompiler $ optArgs opts
+      (theirHaddock, rest) = withoutHaddock others
       passed = if null rest then ["all"] else rest
+      scenario = optScenario opts
       given = case optGhc opts of
         Nothing -> theirs
         ours -> ours
   ghc <- either die pure =<< findCompiler cabal work passed given
+  haddock <- case scenario of
+    Build -> pure Nothing
+    Haddock -> fmap Just . either die pure =<< findHaddock ghc theirHaddock
   let setup =
         Setup
           { setupCabal = cabal
           , setupGhc = ghc
+          , setupHaddock = haddock
           , setupWork = work
           , setupArgs = passed
           }
       budget = optMemory opts
       runs = fromMaybe 1 $ optRuns opts
-  either die pure =<< prepare setup
+      asGiven = Config scenario AsGiven AsConfigured
+  either die pure =<< prepare scenario setup
   case optSearch opts of
     Diagnose -> do
       base <- row setup runs asGiven
       putStrLn . render . vcat $ [text "", diagnosis base, notes base]
     SearchArea -> do
       base <- row setup (fromMaybe 2 $ optRuns opts) asGiven
-      let area = Config AsGiven . Megabytes
+      let area = Config scenario AsGiven . Megabytes
       rows <- case optSizes opts of
         Just sizes -> traverse (row setup runs . area) sizes
         Nothing -> climb setup runs base [16, 32, 64, 128, 256]
       report opts root budget base rows empty
     SearchAll -> do
       before <- row setup runs asGiven
-      rows <- explore setup runs budget before
+      rows <- case scenario of
+        Build -> explore setup runs budget before
+        Haddock -> exploreHaddock setup runs budget before
       -- The first build again, last, to see whether the machine has kept
       -- its speed. The gap between the two also widens the margin.
       after <- row setup 1 asGiven
       let base = before{rowRuns = rowRuns before ++ rowRuns after}
       report opts root budget base rows $ drift before after
-
-asGiven :: Config
-asGiven = Config AsGiven AsConfigured
 
 -- | Say what the search found, and write the settings if asked to.
 report :: Opts -> FilePath -> Maybe Integer -> Row -> [Row] -> Doc -> IO ()
@@ -232,8 +254,15 @@ report opts root budget base rows extra = do
   let chosen = rowConfig $ choose budget base rows
   written <- case optWrite opts of
     Just file | chosen /= rowConfig base -> do
-      writeFile (root </> file) . (++ "\n") . render $ configFile chosen
-      pure $ Just file
+      let path = root </> file
+      there <- doesFileExist path
+      existing <- if there then Just <$> readFile' path else pure Nothing
+      case configFile existing chosen of
+        Just contents -> writeFile path contents >> pure (Just file)
+        Nothing -> do
+          putStrLn $
+            file ++ " is not a file cabal-tune wrote, so it is left alone. Name another with --write=FILE."
+          pure Nothing
     _ -> pure Nothing
   putStrLn . render . vcat $
     [ text ""
@@ -304,7 +333,7 @@ climb setup runs base = go base False (0 :: Int)
   where
     go _ _ _ [] = pure []
     go best gained misses (megabytes : sizes) = do
-      r <- row setup runs . Config AsGiven $ Megabytes megabytes
+      r <- row setup runs (rowConfig base){configArea = Megabytes megabytes}
       let better = beats (margin base) r best
           misses' = if better then 0 else misses + 1
           best' = if seconds r < seconds best then r else best
@@ -331,15 +360,15 @@ explore setup runs budget base = do
   let first = max 1 $ min 8 cores
       try = attempt setup runs
       noise = margin base
-  threads <- try $ Config (Threads first) (Megabytes 64)
-  semaphore <- try $ Config (Semaphore first) (Megabytes 64)
+  threads <- try $ Config Build (Threads first) (Megabytes 64)
+  semaphore <- try $ Config Build (Semaphore first) (Megabytes 64)
   case pick noise threads semaphore of
     Nothing -> pure []
     Just start -> do
       let mode = case configParallel $ rowConfig start of
             Semaphore _ -> Semaphore
             _ -> Threads
-          with n = Config (mode n) . Megabytes
+          with n = Config Build (mode n) . Megabytes
       -- Step 2.
       half <- try $ with first 32
       double <- try $ with first 128
@@ -355,7 +384,7 @@ explore setup runs budget base = do
       -- Step 3, unless nothing so far fits, when more jobs won't either.
       more <-
         if cores > first && fitting && rowConfig settled /= rowConfig base
-          then try $ Config (mode cores) (rowArea settled)
+          then try $ Config Build (mode cores) (rowArea settled)
           else pure Nothing
       let tried = catMaybes [threads, semaphore] ++ drop 1 areas ++ catMaybes [more]
       -- Step 4, from whichever held the least.
@@ -379,6 +408,54 @@ explore setup runs budget base = do
     pick _ a b = listToMaybe $ catMaybes [a, b]
     minimumOn f = foldr1 $ \a b -> if f a <= f b then a else b
 
+-- | Look for the fastest way to run haddock: threads for the GHC inside
+-- it and a larger area for its own runtime. cabal's jobs are left as
+-- given.
+--
+-- 1. Four threads (or as many as the machine has cores, if fewer) with a
+--    64 MB area. Measured by hand, four were as good as more.
+-- 2. The area: half and double, and further out in whichever direction is
+--    still gaining.
+-- 3. Eight threads, if the machine has the cores.
+-- 4. If everything so far holds more memory than allowed, smaller areas
+--    and then fewer threads until something fits.
+exploreHaddock :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
+exploreHaddock setup runs budget base = do
+  cores <- getNumProcessors
+  let first = max 1 $ min 4 cores
+      try = attempt setup runs
+      noise = margin base
+      with n = Config Haddock (Threads n) . Megabytes
+  started <- try $ with first 64
+  case started of
+    Nothing -> pure []
+    Just start -> do
+      half <- try $ with first 32
+      double <- try $ with first 128
+      let near = start : catMaybes [half, double]
+          fastest = minimum . map seconds $ near
+          gaining r = seconds r <= (1 + noise) * fastest
+          leading r = all (beats noise r) [o | o <- near, rowConfig o /= rowConfig r]
+      quarter <- if maybe False gaining half then try $ with first 16 else pure Nothing
+      fourfold <- if maybe False leading double then try $ with first 256 else pure Nothing
+      let areas = near ++ catMaybes [quarter, fourfold]
+          settled = choose budget base areas
+          fitting = any (fits budget) areas
+      more <-
+        if cores >= 8 && fitting && rowConfig settled /= rowConfig base
+          then try $ Config Haddock (Threads 8) (rowArea settled)
+          else pure Nothing
+      let tried = areas ++ catMaybes [more]
+      smaller <-
+        if isJust budget && not fitting
+          then
+            shrink try budget (map rowConfig tried)
+              . rowConfig
+              . foldr1 (\a b -> if fromMaybe 0 (peak a) <= fromMaybe 0 (peak b) then a else b)
+              $ areas
+          else pure []
+      pure $ tried ++ smaller
+
 -- | Try smaller and smaller configurations until one keeps within the
 -- memory allowed: first smaller areas, then fewer jobs. Those already
 -- tried are passed over.
@@ -388,7 +465,7 @@ shrink
   -> [Config]
   -> Config
   -> IO [Row]
-shrink try budget done (Config parallel area) = go $ filter (`notElem` done) candidates
+shrink try budget done (Config scenario parallel area) = go $ filter (`notElem` done) candidates
   where
     go [] = pure []
     go (c : cs) = do
@@ -399,8 +476,8 @@ shrink try budget done (Config parallel area) = go $ filter (`notElem` done) can
           | otherwise -> (r :) <$> go cs
         Nothing -> go cs
     candidates =
-      [Config parallel a | a <- smallerAreas]
-        ++ [Config (mode n) AsConfigured | n <- fewerJobs]
+      [Config scenario parallel a | a <- smallerAreas]
+        ++ [Config scenario (mode n) AsConfigured | n <- fewerJobs]
     smallerAreas = case area of
       Megabytes now -> [Megabytes a | a <- [32, 16], a < now] ++ [AsConfigured]
       AsConfigured -> []
