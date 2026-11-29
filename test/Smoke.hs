@@ -1,5 +1,6 @@
--- | Runs the tool on a small project. These need cabal and GHC on the
--- @PATH@, and take about a minute.
+-- | Runs the tool on two small projects, one of a single package and one
+-- of several. These need cabal and GHC on the @PATH@, and take about four
+-- minutes.
 --
 -- They are here for faults that only show when builds are really run.
 -- Two got past testing by hand: a search that failed on its second build,
@@ -8,11 +9,16 @@
 module Main (main) where
 
 import Control.Monad (when)
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
+import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf)
 import GHC.Conc (getNumProcessors)
-import System.Directory (doesDirectoryExist, doesFileExist)
+import System.Directory
+  ( createDirectory
+  , createDirectoryIfMissing
+  , doesDirectoryExist
+  , doesFileExist
+  )
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (CreateProcess (cwd), proc, readCreateProcessWithExitCode)
 import Test.Tasty (TestTree, defaultMain, localOption, testGroup)
@@ -23,12 +29,16 @@ main :: IO ()
 main =
   -- One at a time: each runs cabal, and their timings would disturb each
   -- other's.
-  defaultMain . localOption (NumThreads 1) . testGroup "cabal-tune on a small project" $
+  defaultMain . localOption (NumThreads 1) . testGroup "cabal-tune on small projects" $
     [ diagnosis
     , search
     , searchArea
     , haddock
     , repl
+    , severalDiagnosis
+    , severalSearch
+    , severalHaddock
+    , severalRepl
     ]
 
 diagnosis :: TestTree
@@ -97,6 +107,43 @@ repl = testCase "a diagnosis of the repl, from source and keeping object code" .
   out `has` "objects, later:"
   out `has` "Keeping object code"
 
+severalDiagnosis :: TestTree
+severalDiagnosis = testCase "several packages: a diagnosis of the build" . withProjects $ \dir -> do
+  out <- tune dir ["-j2", "all"]
+  out `has` "The build took"
+  -- Each package has a compiler of its own, and all of them are counted.
+  case [n | l <- lines out, (n, "processes") : _ <- [pairs $ words l]] of
+    n : _ -> assertBool ("fewer than three processes:\n" ++ out) $ (read n :: Int) >= 3
+    [] -> assertFailure $ "no count of processes:\n" ++ out
+  out `has` "Note: GHC compiled one module at a time."
+  where
+    pairs ws = dropWhile ((/= "processes") . snd) $ zip ws (drop 1 ws)
+
+severalSearch :: TestTree
+severalSearch = testCase "several packages: a search of the whole configuration" . withProjects $ \dir -> do
+  out <- tune dir ["--search", "--write", "-j2", "all"]
+  length (filter ("as configured:" `isPrefixOf`) $ lines out) @?= 2
+  out `has` "--semaphore, -A64m:"
+  out `has` "most at once"
+  -- The file goes beside the project file, not into a package.
+  written <- doesFileExist $ dir </> "cabal.tune.config"
+  if written
+    then out `has` "Wrote cabal.tune.config."
+    else out `has` "Nothing tried was faster"
+  inPackage <- doesFileExist $ dir </> "top" </> "cabal.tune.config"
+  assertBool "a settings file in a package's directory" $ not inPackage
+
+severalHaddock :: TestTree
+severalHaddock = testCase "several packages: a diagnosis of haddock" . withProjects $ \dir -> do
+  out <- tune dir ["--haddock", "-j2", "all"]
+  out `has` "The haddock run took"
+
+severalRepl :: TestTree
+severalRepl = testCase "several packages: a diagnosis of the repl for one of them" . withProjects $ \dir -> do
+  out <- tune dir ["--repl", "-j2", "middle"]
+  out `has` "Starting the repl took"
+  out `has` "objects, later:"
+
 -- | Run the tool in a project, and give what it printed. It must succeed.
 tune :: FilePath -> [String] -> IO String
 tune dir args = do
@@ -128,4 +175,60 @@ withProject act = withSystemTempDirectory "cabal-tune-smoke" $ \dir -> do
   file "A.hs" ["-- | One.", "module A (a) where", "", "-- | One.", "a :: Int", "a = 1"]
   file "B.hs" ["-- | Two.", "module B (b) where", "", "import A (a)", "", "-- | Two.", "b :: Int", "b = a + 1"]
   file "C.hs" ["-- | Three.", "module C (c) where", "", "import B (b)", "", "-- | Three.", "c :: Int", "c = b + 1"]
+  act dir
+
+-- | A project of three packages in directories of their own: a library,
+-- a library that needs it, and a library and an executable that need
+-- both.
+withProjects :: (FilePath -> IO a) -> IO a
+withProjects act = withSystemTempDirectory "cabal-tune-smoke" $ \dir -> do
+  let file name = writeFile (dir </> name) . unlines
+      package name needs modules = do
+        createDirectory $ dir </> name
+        file
+          (name </> name ++ ".cabal")
+          [ "cabal-version: 2.4"
+          , "name: " ++ name
+          , "version: 0"
+          , "library"
+          , "  exposed-modules: " ++ unwords (map fst modules)
+          , "  build-depends: " ++ intercalate ", " ("base" : needs)
+          , "  default-language: Haskell2010"
+          ]
+        mapM_ (source name) modules
+      -- A module's file, under a directory for each part of its name.
+      source name (m, body) = do
+        let path = name </> map (\c -> if c == '.' then '/' else c) m ++ ".hs"
+        createDirectoryIfMissing True . takeDirectory $ dir </> path
+        file path body
+      value m name imports body =
+        ( m
+        , ["-- | A value.", "module " ++ m ++ " (" ++ name ++ ") where", ""]
+            ++ map ("import " ++) imports
+            ++ ["", "-- | A value.", name ++ " :: Int", name ++ " = " ++ body]
+        )
+  file "cabal.project" ["packages: base-of middle top"]
+  package
+    "base-of"
+    []
+    [value "Base.A" "baseA" [] "1", value "Base.B" "baseB" ["Base.A (baseA)"] "baseA + 1"]
+  package
+    "middle"
+    ["base-of"]
+    [ value "Middle.A" "middleA" ["Base.B (baseB)"] "baseB + 1"
+    , value "Middle.B" "middleB" ["Middle.A (middleA)"] "middleA + 1"
+    ]
+  package
+    "top"
+    ["base-of", "middle"]
+    [value "Top" "top" ["Base.A (baseA)", "Middle.B (middleB)"] "baseA + middleB"]
+  appendFile (dir </> "top" </> "top.cabal") . unlines $
+    [ "executable top"
+    , "  main-is: Main.hs"
+    , "  hs-source-dirs: app"
+    , "  build-depends: base, top"
+    , "  default-language: Haskell2010"
+    ]
+  createDirectory $ dir </> "top" </> "app"
+  file ("top" </> "app" </> "Main.hs") ["module Main (main) where", "", "import Top (top)", "", "main :: IO ()", "main = print top"]
   act dir

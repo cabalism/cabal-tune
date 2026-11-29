@@ -472,9 +472,10 @@ $ cabal test smoke
 `unit` covers the parts that need no build: the options, choosing among
 results, the settings and their file, reading GHC's statistics, and the
 scripts that stand in for the compiler and haddock, which it runs with a
-program in their place that prints its arguments. `smoke` runs the tool on a
-project of three modules, for the build, haddock and the repl. It needs
-cabal and GHC on the `PATH` and takes a minute or two.
+program in their place that prints its arguments. `smoke` runs the tool on
+two small projects, one of a single package and one of three packages that
+depend on each other, for the build, haddock and the repl. It needs cabal and
+GHC on the `PATH` and takes about four minutes.
 
 ## Limits
 
