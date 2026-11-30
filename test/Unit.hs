@@ -21,6 +21,7 @@ import Tune.Build
   , Code (..)
   , Config (..)
   , GhcJobs (..)
+  , Linker (..)
   , Parallel (..)
   , Run (..)
   , Scenario (..)
@@ -28,6 +29,8 @@ import Tune.Build
   , configLabel
   , ghcScript
   , haddockScript
+  , largestIn
+  , moduleOf
   , semaphoreRefused
   , withoutJobs
   )
@@ -54,6 +57,7 @@ import Tune.Report
   , frontier
   , marked
   , notes
+  , rebuildSplit
   , stanza
   , table
   , verdict
@@ -92,6 +96,12 @@ optionTests =
     , testCase "no options is a diagnosis of the build" $ do
         fmap optSearch (options []) @?= Right Diagnose
         fmap optScenario (options []) @?= Right Build
+    , testCase "a rebuild, and the module edited" $ do
+        let parsed = options ["--rebuild", "--edit", "A.B", "--search", "all"]
+        fmap optScenario parsed @?= Right Rebuild
+        fmap optEdit parsed @?= Right (Just "A.B")
+        fmap optSearch parsed @?= Right SearchAll
+        fmap optEdit (options ["--rebuild"]) @?= Right Nothing
     , testCase "the scenarios" $ do
         fmap optScenario (options ["--haddock", "all"]) @?= Right Haddock
         fmap optScenario (options ["--repl"]) @?= Right Repl
@@ -153,17 +163,21 @@ labelTests =
   testGroup
     "labels"
     [ testCase "the build" $ do
-        configLabel (Config Build AsGiven AsConfigured Source) @?= "as configured"
-        configLabel (Config Build AsGiven (Megabytes 64) Source) @?= "-A64m"
-        configLabel (Config Build (Threads 8) (Megabytes 32) Source) @?= "-j8, GHC -j8, -A32m"
-        configLabel (Config Build (Semaphore 8) AsConfigured Source) @?= "-j8 --semaphore"
+        configLabel (Config Build AsGiven AsConfigured Source UsualLinker) @?= "as configured"
+        configLabel (Config Build AsGiven (Megabytes 64) Source UsualLinker) @?= "-A64m"
+        configLabel (Config Build (Threads 8) (Megabytes 32) Source UsualLinker) @?= "-j8, GHC -j8, -A32m"
+        configLabel (Config Build (Semaphore 8) AsConfigured Source UsualLinker) @?= "-j8 --semaphore"
+    , testCase "another linker" $ do
+        configLabel (Config Build AsGiven AsConfigured Source (Linker "mold")) @?= "mold"
+        configLabel (Config Build (Threads 8) (Megabytes 32) Source (Linker "mold")) @?= "-j8, GHC -j8, -A32m, mold"
+        configLabel (Config Rebuild (Threads 8) (Megabytes 64) Source (Linker "gold")) @?= "-j8, GHC -j8, -A64m, gold"
     , testCase "haddock" $ do
-        configLabel (Config Haddock AsGiven AsConfigured Source) @?= "as configured"
-        configLabel (Config Haddock (Threads 4) (Megabytes 64) Source) @?= "haddock -j4, -A64m"
+        configLabel (Config Haddock AsGiven AsConfigured Source UsualLinker) @?= "as configured"
+        configLabel (Config Haddock (Threads 4) (Megabytes 64) Source UsualLinker) @?= "haddock -j4, -A64m"
     , testCase "the repl, from source and with object code" $ do
-        configLabel (Config Repl (Threads 8) (Megabytes 64) Source) @?= "repl -j8, -A64m"
-        configLabel (Config Repl AsGiven AsConfigured ObjectsFirst) @?= "objects, first"
-        configLabel (Config Repl (Threads 8) AsConfigured ObjectsLater) @?= "objects, later -j8"
+        configLabel (Config Repl (Threads 8) (Megabytes 64) Source UsualLinker) @?= "repl -j8, -A64m"
+        configLabel (Config Repl AsGiven AsConfigured ObjectsFirst UsualLinker) @?= "objects, first"
+        configLabel (Config Repl (Threads 8) AsConfigured ObjectsLater UsualLinker) @?= "objects, later -j8"
     ]
 
 planTests :: TestTree
@@ -244,10 +258,10 @@ run :: Double -> Maybe Integer -> Run
 run secs peak' = Run secs mempty peak' [] False
 
 asGiven :: Config
-asGiven = Config Build AsGiven AsConfigured Source
+asGiven = Config Build AsGiven AsConfigured Source UsualLinker
 
 threads :: Int -> Int -> Config
-threads n megabytes = Config Build (Threads n) (Megabytes megabytes) Source
+threads n megabytes = Config Build (Threads n) (Megabytes megabytes) Source UsualLinker
 
 chooseTests :: TestTree
 chooseTests =
@@ -355,7 +369,7 @@ chooseTests =
     pandoc = built asGiven 78.2 (Just $ 1400 * megabyte)
     tried =
       [ built (threads 8 64) 34.0 (Just $ 2048 * megabyte)
-      , built (Config Build (Semaphore 8) (Megabytes 64) Source) 37.7 (Just $ 1900 * megabyte)
+      , built (Config Build (Semaphore 8) (Megabytes 64) Source UsualLinker) 37.7 (Just $ 1900 * megabyte)
       , built (threads 8 32) 34.5 (Just $ 1741 * megabyte)
       , built (threads 8 128) 33.5 (Just $ 2970 * megabyte)
       , built (threads 24 64) 32.9 (Just $ 3277 * megabyte)
@@ -373,22 +387,29 @@ stanzaTests =
         shown (threads 8 32)
           @?= ["jobs: 8", "program-options", "  ghc-options: -j8 +RTS -A32m -RTS"]
     , testCase "the semaphore and an area for the build" $
-        shown (Config Build (Semaphore 8) (Megabytes 64) Source)
+        shown (Config Build (Semaphore 8) (Megabytes 64) Source UsualLinker)
           @?= ["jobs: 8", "semaphore: True", "program-options", "  ghc-options: +RTS -A64m -RTS"]
     , testCase "an area alone" $
-        shown (Config Build AsGiven (Megabytes 64) Source)
+        shown (Config Build AsGiven (Megabytes 64) Source UsualLinker)
           @?= ["program-options", "  ghc-options: +RTS -A64m -RTS"]
     , testCase "threads alone" $
-        shown (Config Build (Threads 4) AsConfigured Source)
+        shown (Config Build (Threads 4) AsConfigured Source UsualLinker)
           @?= ["jobs: 4", "program-options", "  ghc-options: -j4"]
     , testCase "haddock" $
-        shown (Config Haddock (Threads 4) (Megabytes 32) Source)
+        shown (Config Haddock (Threads 4) (Megabytes 32) Source UsualLinker)
           @?= ["program-options", "  haddock-options: --optghc=-j4 +RTS -A32m -RTS"]
     , testCase "the repl is a command line" $
-        shown (Config Repl (Threads 8) (Megabytes 32) Source)
+        shown (Config Repl (Threads 8) (Megabytes 32) Source UsualLinker)
           @?= ["cabal repl --repl-options=-j8 --repl-options=\"+RTS -A32m -RTS\""]
+    , testCase "another linker is an option for GHC, for the build and a rebuild" $ do
+        shown (Config Build (Threads 8) (Megabytes 64) Source (Linker "mold"))
+          @?= ["jobs: 8", "program-options", "  ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS"]
+        shown (Config Rebuild AsGiven AsConfigured Source (Linker "mold"))
+          @?= ["program-options", "  ghc-options: -optl-fuse-ld=mold"]
+        shown (Config Haddock (Threads 4) AsConfigured Source (Linker "mold"))
+          @?= ["program-options", "  haddock-options: --optghc=-j4"]
     , testCase "the repl keeping object code" $
-        shown (Config Repl (Threads 8) AsConfigured ObjectsFirst)
+        shown (Config Repl (Threads 8) AsConfigured ObjectsFirst UsualLinker)
           @?= ["cabal repl --repl-options=-fobject-code --repl-options=-j8"]
     ]
   where
@@ -421,7 +442,7 @@ fileTests =
         configFile (Just "packages: .\n") haddock @?= Nothing
     ]
   where
-    haddock = Config Haddock (Threads 4) (Megabytes 32) Source
+    haddock = Config Haddock (Threads 4) (Megabytes 32) Source UsualLinker
     heading =
       [ "-- Written by cabal-tune. Settings for this project on this machine."
       , "-- Import it from cabal.project.local, and leave it out of version control."
@@ -452,8 +473,27 @@ noteTests =
         said [OwnThreads] False @?= ""
         said [FromSemaphore] False @?= ""
     , testCase "nothing to say of haddock" $
-        render (notes $ Row (Config Haddock AsGiven AsConfigured Source) [Run 1 mempty Nothing [OneAtATime] False])
+        render (notes $ Row (Config Haddock AsGiven AsConfigured Source UsualLinker) [Run 1 mempty Nothing [OneAtATime] False])
           @?= ""
+    , testCase "where a rebuild's time goes" $ do
+        let at secs = built (Config Rebuild AsGiven AsConfigured Source UsualLinker) secs Nothing
+            split = lines . render $ rebuildSplit "A.B" (at 5.4) (at 9.1) (at 10.9)
+        take 4 split
+          @?= [ "A rebuild after an edit to A.B took 10.9 s:"
+              , "  5.4 s for cabal and GHC to find what is up to date"
+              , "  3.7 s linking"
+              , "  1.8 s compiling the module"
+              ]
+    , testCase "the module an object file is of" $ do
+        moduleOf "/w/build" "/w/build/Text/Pandoc/Shared.o" @?= "Text.Pandoc.Shared"
+        moduleOf "/w/build" "/w/build/Main.o" @?= "Main"
+    , testCase "the edit is to the largest module of the component with the most" $ do
+        largestIn
+          [ ("exe", "x", [("x/Main.o", 900)])
+          , ("lib", "l", [("l/A.o", 10), ("l/B.o", 30), ("l/C.o", 20)])
+          ]
+          @?= Just ("lib", "l", "l/B.o")
+        largestIn ([] :: [(String, String, [(FilePath, Integer)])]) @?= Nothing
     , testCase "the table has a line for each row under its heading" $
         length (lines . render $ table [built asGiven 10 Nothing, built (threads 8 64) 5 Nothing])
           @?= 3
@@ -475,6 +515,12 @@ scriptTests =
           take 3 (drop 4 out) @?= ["-j8", "+RTS", "-A64m"]
           drop (length out - 2) out @?= ["--machine-readable", "-RTS"]
           noted dir >>= (@?= ["threads"])
+    , testCase "a compiler making a component gets the linker, and no other does" $
+        withScripts $ \dir ghc _ -> do
+          out <- run' dir ghc [("CABAL_TUNE_LINK", "-optl-fuse-ld=mold")] ["--make", "A.hs"]
+          take 3 out @?= ["--make", "A.hs", "-optl-fuse-ld=mold"]
+          other <- run' dir ghc [("CABAL_TUNE_LINK", "-optl-fuse-ld=mold")] ["--info"]
+          take 2 other @?= ["--info", "+RTS"]
     , testCase "it notes a compiler that takes jobs from the semaphore" $
         withScripts $ \dir ghc _ -> do
           _ <- run' dir ghc [] ["--make", "-jsem", "s", "A.hs"]

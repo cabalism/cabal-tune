@@ -101,7 +101,9 @@ With `--search` it settles one thing at a time. Measured, the settings turned
 out nearly independent of each other, so this finds in about a dozen builds
 what trying every combination would take dozens to find.
 
-1. The build as given, for comparison.
+1. A build that isn't timed, and then the build as given, for comparison.
+   Without the first, the build as given was often a percent or two slower
+   at the start of a search than at the end.
 2. How GHC compiles in parallel: with threads of its own, then by the
    semaphore, both with eight jobs (or as many as the machine has cores, if
    fewer) and a 64 MB area. Then the semaphore again with as many jobs as
@@ -111,11 +113,14 @@ what trying every combination would take dozens to find.
 3. The area, for whichever won: 32 and 128 MB, and then 16 or 256 MB if that
    direction is still gaining.
 4. The jobs: as many as the machine has cores, if the winner had fewer.
-5. If nothing so far keeps within `--max-memory`, smaller areas and then
+5. Another linker, with the best so far: the first found on the `PATH` of
+   mold, lld and gold. If that gains, the same linker with the settings that
+   hold less memory, as the linker has nothing to do with memory.
+6. If nothing so far keeps within `--max-memory`, smaller areas and then
    fewer jobs, until something does.
-6. The build as given again. If it now takes a different time, something else
+7. The build as given again. If it now takes a different time, something else
    was using the machine, and the tool says so.
-7. The closest again: up to three of the settings within 5% of the fastest.
+8. The closest again: up to three of the settings within 5% of the fastest.
 
 The settings built twice say how much a build varies, as a standard deviation
 in seconds. The two builds as given aren't counted with them unless nothing
@@ -302,6 +307,54 @@ the repl is started, with `-ghci-script` and the file's full path, since
 GHCi may start in another directory. That is an option to type again, but
 one that doesn't change when the settings do.
 
+## Rebuild
+
+```
+$ cabal-tune --rebuild -O0 -j8 all
+```
+
+builds the project, then times `cabal build` after an edit to one module and
+says where the time goes:
+
+```
+A rebuild after an edit to Text.Pandoc.Writers.Powerpoint.Output took 10.9 s:
+  5.4 s for cabal and GHC to find what is up to date
+  3.7 s linking
+  1.8 s compiling the module
+```
+
+Those are from three rebuilds that each have one more thing to do than the
+last. The first two parts are the same after any edit.
+
+No source file is touched to do this. cabal goes by its own record of the
+last build of a component, so the tool removes that from its build directory
+to have cabal run GHC, removes the module's object code to have GHC compile
+it again, and removes the executables to have them linked again. That stands
+for an edit that leaves the module's interface as it was. An edit that
+changes the interface has the modules that import it compiled again too, and
+takes longer. The module is the one with the most object code in the
+component with the most modules, or the one named with `--edit MODULE`.
+
+With `--search` it tries threads for GHC with a 64 MB area, and then each
+other linker it finds on the `PATH` of mold, lld and gold. For pandoc:
+
+```
+settings                      time (s)    GC (s)   GC share   largest process   most at once
+as configured *               10.8-11.0   1.5      13%        513 MB            1.3 GB
+-j8, GHC -j8, -A64m *         10.1-10.4   0.5      5%         1018 MB           1.4 GB
+-j8, GHC -j8, -A64m, mold *   6.6-6.8     0.5      7%         1009 MB           1.5 GB
+-j8, GHC -j8, -A64m, gold     8.5         0.5      5%         1012 MB           1.9 GB
+```
+
+For one module the jobs and the area make little difference, and the linker
+a good deal. Edits that have more modules compiled again gain from the
+threads as a clean build does: with a quarter of pandoc's library to compile
+again, 22.5 s as configured and 12.0 s with `-j8`, GHC `-j8`, `-A64m`.
+
+A search of the clean build tries one other linker as its last step, the
+first found of the same three. `--write` is for the clean build and haddock;
+the settings of a rebuild search are printed.
+
 ## What to expect
 
 On the cabal repository, GHC 10.0, 24 cores and 61 GB:
@@ -484,8 +537,8 @@ results, the settings and their file, reading GHC's statistics, and the
 scripts that stand in for the compiler and haddock, which it runs with a
 program in their place that prints its arguments. `smoke` runs the tool on
 two small projects, one of a single package and one of three packages that
-depend on each other, for the build, haddock and the repl. It needs cabal and
-GHC on the `PATH` and takes about four minutes.
+depend on each other, for the build, a rebuild, haddock and the repl. It needs
+cabal and GHC on the `PATH` and takes about seven minutes.
 
 ## Limits
 
@@ -495,8 +548,11 @@ GHC on the `PATH` and takes about four minutes.
   count (`-qn`, `-qg`) only made builds slower.
 - Memory is added up from `/proc`, so on Linux only. Elsewhere the search
   runs but `--max-memory` has nothing to go on.
-- It times a clean build, a haddock run or the repl starting. Rebuilds after
-  an edit aren't timed; by hand they had nothing to tune.
+- A rebuild is timed after an edit that leaves the module's interface as it
+  was. What an edit to an interface costs depends on what imports it, and
+  isn't measured.
+- Another linker is given to GHC as `-optl-fuse-ld`, which reaches the
+  executables. Tried with mold and gold; lld is untried.
 - The answer is for one machine, one compiler and one set of build options.
 - Tried with cabal 3.2 to 3.18 and GHC 8.10 to 9.14, on small packages. It
   needs a POSIX shell for the script that stands in for the compiler, so not

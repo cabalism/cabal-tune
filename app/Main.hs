@@ -18,13 +18,17 @@ import Tune.Build
   ( Area (..)
   , Code (..)
   , Config (..)
+  , Edit (..)
+  , Linker (..)
   , Parallel (..)
   , Run (..)
   , Scenario (..)
   , Setup (..)
   , configLabel
   , findCompiler
+  , editedModule
   , findHaddock
+  , linkers
   , measure
   , prepare
   )
@@ -35,6 +39,7 @@ import Tune.Report
   , configFile
   , diagnosis
   , fits
+  , lighter
   , marked
   , beats
   , contenders
@@ -42,6 +47,7 @@ import Tune.Report
   , notes
   , refusals
   , peak
+  , rebuildSplit
   , replSummary
   , rowArea
   , seconds
@@ -94,13 +100,22 @@ main = do
           , setupHaddock = haddock
           , setupWork = work
           , setupArgs = passed
+          , setupModule = optEdit opts
+          , setupEdit = Edited
           }
       budget = optMemory opts
       -- Haddock and the repl take seconds, where one run tells too little.
       runs = fromMaybe (if scenario == Build then 1 else 2) $ optRuns opts
-      asGiven = Config scenario AsGiven AsConfigured Source
+      asGiven = Config scenario AsGiven AsConfigured Source UsualLinker
   either die pure =<< prepare scenario setup
   case optSearch opts of
+    Diagnose | scenario == Rebuild -> do
+      name <- editedModule setup
+      let stage what edit = putStr (what ++ ", ") >> row setup{setupEdit = edit} runs asGiven
+      checked <- stage "nothing changed" Checked
+      relinked <- stage "linked again" Relinked
+      edited <- stage "the module compiled again" Edited
+      putStrLn . render . vcat $ [text "", rebuildSplit name checked relinked edited]
     Diagnose -> do
       base <- row setup runs asGiven
       objects <- case scenario of
@@ -119,6 +134,7 @@ main = do
         _ -> pure empty
       putStrLn . render . vcat $ [text "", diagnosis base, objects, notes base]
     SearchArea -> do
+      warm scenario setup
       base <- row setup (fromMaybe 2 $ optRuns opts) asGiven
       let area megabytes = asGiven{configArea = Megabytes megabytes}
       rows <- case optSizes opts of
@@ -127,9 +143,11 @@ main = do
       confirmed <- confirm setup budget base rows
       report opts root budget base confirmed empty
     SearchAll -> do
+      warm scenario setup
       before <- row setup runs asGiven
       rows <- case scenario of
         Build -> explore setup runs budget before
+        Rebuild -> exploreRebuild setup runs budget before
         Haddock -> exploreThreads 4 8 setup runs budget before
         Repl -> exploreThreads 8 4 setup runs budget before
       -- The first build again, last, to see whether the machine has kept
@@ -159,6 +177,21 @@ main = do
           confirmed <- confirm setup budget base rows
           report opts root budget base confirmed $ drift before after
 
+-- | Build once without timing it, before a search of the build. The first
+-- build of a search was the slower of the two as configured in three
+-- searches of four, by up to 2%, and it is the one everything else is
+-- compared with. With threads and a larger area, to have it over sooner:
+-- it reads the same files whatever the settings. Haddock and the repl
+-- have had an untimed run already.
+warm :: Scenario -> Setup -> IO ()
+warm scenario setup = case scenario of
+  Build -> do
+    cores <- getNumProcessors
+    putStrLn "Building once first, untimed."
+    _ <- measure setup $ Config Build (Threads . max 1 $ min 8 cores) (Megabytes 64) Source UsualLinker
+    pure ()
+  _ -> pure ()
+
 -- | Say what the search found, and write the settings if asked to.
 report :: Opts -> FilePath -> Maybe Integer -> Row -> [Row] -> Doc -> IO ()
 report opts root budget base rows extra = do
@@ -166,7 +199,7 @@ report opts root budget base rows extra = do
   -- project's directory, so that the import can name it as it is.
   let chosen = rowConfig $ choose budget base rows
   written <- case optWrite opts of
-    Just _ | configScenario chosen == Repl -> pure Nothing
+    Just _ | configScenario chosen `elem` [Repl, Rebuild] -> pure Nothing
     Just file | chosen /= rowConfig base -> do
       let path = root </> file
       there <- doesFileExist path
@@ -285,7 +318,9 @@ climb setup runs base = go base False (0 :: Int)
 --    whichever direction is still gaining.
 -- 3. The jobs: as many as the machine has cores, if that is more than
 --    the winner had.
--- 4. If everything so far holds more memory than allowed, smaller areas
+-- 4. Another linker, if one is installed, with the best so far, and if
+--    that gains, with the settings that hold less memory too.
+-- 5. If everything so far holds more memory than allowed, smaller areas
 --    and then fewer jobs until something fits.
 explore :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
 explore setup runs budget base = do
@@ -293,11 +328,11 @@ explore setup runs budget base = do
   let first = max 1 $ min 8 cores
       try = attempt setup runs
       deviation = noise [base]
-  threads <- try $ Config Build (Threads first) (Megabytes 64) Source
-  semaphore <- try $ Config Build (Semaphore first) (Megabytes 64) Source
+  threads <- try $ Config Build (Threads first) (Megabytes 64) Source UsualLinker
+  semaphore <- try $ Config Build (Semaphore first) (Megabytes 64) Source UsualLinker
   shared <-
     if cores > first
-      then try $ Config Build (Semaphore cores) (Megabytes 64) Source
+      then try $ Config Build (Semaphore cores) (Megabytes 64) Source UsualLinker
       else pure Nothing
   case pick deviation threads $ pick deviation semaphore shared of
     Nothing -> pure []
@@ -306,7 +341,7 @@ explore setup runs budget base = do
             Semaphore n -> (Semaphore, n)
             Threads n -> (Threads, n)
             AsGiven -> (Threads, first)
-          with megabytes = Config Build (mode jobs) (Megabytes megabytes) Source
+          with megabytes = Config Build (mode jobs) (Megabytes megabytes) Source UsualLinker
       -- Step 2.
       half <- try $ with 32
       double <- try $ with 128
@@ -322,10 +357,24 @@ explore setup runs budget base = do
       -- Step 3, unless nothing so far fits, when more jobs won't either.
       more <-
         if cores > jobs && fitting && rowConfig settled /= rowConfig base
-          then try $ Config Build (mode cores) (rowArea settled) Source
+          then try $ Config Build (mode cores) (rowArea settled) Source UsualLinker
           else pure Nothing
-      let tried = catMaybes [threads, semaphore, shared] ++ drop 1 areas ++ catMaybes [more]
-      -- Step 4, from whichever held the least.
+      let sofar = catMaybes [threads, semaphore, shared] ++ drop 1 areas ++ catMaybes [more]
+          leader = choose budget base sofar
+      -- Step 4: the first other linker there is, the fastest known first.
+      found <- linkers
+      linked <- case found of
+        other : _ | rowConfig leader /= rowConfig base -> try (rowConfig leader){configLinker = other}
+        _ -> pure Nothing
+      -- The linker has nothing to do with memory, so where it gained, try
+      -- it with the settings that hold less as well. Otherwise the one
+      -- row it was tried with leaves those behind.
+      lightly <- case (found, linked, lighter budget base sofar) of
+        (other : _, Just with', Just light)
+          | beats deviation with' leader -> try (rowConfig light){configLinker = other}
+        _ -> pure Nothing
+      let tried = sofar ++ catMaybes [linked, lightly]
+      -- Step 5, from whichever held the least.
       smaller <-
         if isJust budget && not fitting
           then
@@ -345,6 +394,21 @@ explore setup runs budget base = do
       | otherwise = Just b
     pick _ a b = listToMaybe $ catMaybes [a, b]
     minimumOn f = foldr1 $ \a b -> if f a <= f b then a else b
+
+-- | Look for the fastest rebuild after an edit to one module: threads
+-- for GHC and a 64 MB area, then each other linker installed with
+-- whichever of those was chosen. A rebuild takes seconds, so every linker
+-- is tried.
+exploreRebuild :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
+exploreRebuild setup runs budget base = do
+  cores <- getNumProcessors
+  let try = attempt setup runs
+      given = rowConfig base
+  threads <- try given{configParallel = Threads . max 1 $ min 8 cores, configArea = Megabytes 64}
+  let leader = rowConfig . choose budget base $ catMaybes [threads]
+  found <- linkers
+  linked <- traverse (\other -> try leader{configLinker = other}) found
+  pure . catMaybes $ threads : linked
 
 -- | Look for the fastest way to run haddock or start the repl: threads
 -- for the GHC inside haddock or for GHCi, and a larger area. cabal's jobs
@@ -417,7 +481,7 @@ shrink
   -> [Config]
   -> Config
   -> IO [Row]
-shrink try budget done config@(Config _ parallel area _) = go $ filter (`notElem` done) candidates
+shrink try budget done config@(Config _ parallel area _ _) = go $ filter (`notElem` done) candidates
   where
     go [] = pure []
     go (c : cs) = do

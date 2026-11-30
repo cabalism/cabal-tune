@@ -16,6 +16,7 @@ module Tune.Report
   , marked
   , fits
   , diagnosis
+  , rebuildSplit
   , table
   , verdict
   , stanza
@@ -44,6 +45,7 @@ import Tune.Build
   , Code (..)
   , Config (..)
   , GhcJobs (..)
+  , Linker (..)
   , Parallel (..)
   , Run (..)
   , Scenario (..)
@@ -230,6 +232,7 @@ diagnosis row =
     s = average row
     (what, who) = case configScenario $ rowConfig row of
       Build -> ("The build", "GHC")
+      Rebuild -> ("The rebuild", "GHC")
       Haddock -> ("The haddock run", "Haddock and GHC")
       Repl -> ("Starting the repl", "GHC")
 
@@ -245,6 +248,26 @@ frontier rows = case traverse peak rows of
       seconds a <= seconds b
         && peak a <= peak b
         && (seconds a < seconds b || peak a < peak b)
+
+-- | Where the time of a rebuild after an edit to one module goes, from
+-- three rebuilds that each have one more thing to do than the last: find
+-- everything up to date, link the executables, compile the module.
+rebuildSplit :: String -> Row -> Row -> Row -> Doc
+rebuildSplit name checked relinked edited =
+  vcat
+    [ text "A rebuild after an edit to" <+> text name <+> text "took" <+> text (fixed 1 $ seconds edited) <+> text "s:"
+    , nest 2 . vcat $
+        [ part (seconds checked) "for cabal and GHC to find what is up to date"
+        , part (seconds relinked - seconds checked) "linking"
+        , part (seconds edited - seconds relinked) "compiling the module"
+        ]
+    , text ""
+    , text "The first two are the same after any edit, and no number of jobs or size"
+    , text "of area takes much off them. Another linker can shorten the linking: run"
+    , text "with --rebuild --search to try those installed."
+    ]
+  where
+    part secs what = text (fixed 1 $ max 0 secs) <+> text "s" <+> text what
 
 table :: [Row] -> Doc
 table = tableWith []
@@ -328,6 +351,7 @@ verdict written budget base rows
         , overBudget
         , text ""
         , use
+        , otherLinker
         , maybe empty (\row -> text "" $$ instead row) (lighter budget base rows)
         , text ""
         , afterwards
@@ -407,11 +431,18 @@ verdict written budget base rows
           , text ""
           , nest 2 $ text "import:" <+> text file
           ]
+    otherLinker = case configLinker config of
+      Linker name ->
+        vcat
+          [ text ""
+          , text "This links executables with" <+> text name <+> text "in place of GHC's usual linker."
+          ]
+      UsualLinker -> empty
     afterwards = case (configScenario config, configParallel config) of
       (Haddock, _) -> empty
       (Repl, _) -> empty
-      (Build, AsGiven) -> sticks
-      (Build, _) ->
+      (_, AsGiven) -> sticks
+      (_, _) ->
         vcat
           [ sticks
           , text "Leave -j, --semaphore and -j in ghc-options out of your own build"
@@ -425,7 +456,7 @@ verdict written budget base rows
 
 -- | The project settings for a configuration.
 stanza :: Config -> Doc
-stanza (Config Repl parallel area code) =
+stanza (Config Repl parallel area code _) =
   hsep $ text "cabal repl" : map (text . ("--repl-options=" ++)) (objects ++ threads ++ runtime)
   where
     objects = ["-fobject-code" | code /= Source]
@@ -436,14 +467,15 @@ stanza (Config Repl parallel area code) =
     runtime = case area of
       AsConfigured -> []
       Megabytes _ -> ["\"+RTS " ++ areaFlag area ++ " -RTS\""]
-stanza (Config scenario parallel area _) = vcat $ cabal ++ program
+stanza (Config scenario parallel area _ linker) = vcat $ cabal ++ program
   where
-    cabal = case (scenario, parallel) of
-      (Build, Semaphore n) -> [jobs n, text "semaphore: True"]
-      (Build, Threads n) -> [jobs n]
+    building = scenario `elem` [Build, Rebuild]
+    cabal = case parallel of
+      Semaphore n | building -> [jobs n, text "semaphore: True"]
+      Threads n | building -> [jobs n]
       _ -> []
     jobs n = text "jobs:" <+> text (show n)
-    program = case threads ++ runtime of
+    program = case threads ++ link ++ runtime of
       [] -> []
       options ->
         [text "program-options" $$ nest 2 (text field <+> hsep options)]
@@ -451,9 +483,12 @@ stanza (Config scenario parallel area _) = vcat $ cabal ++ program
       Haddock -> "haddock-options:"
       _ -> "ghc-options:"
     threads = case (scenario, parallel) of
-      (Build, Threads n) -> [text $ "-j" ++ show n]
       (Haddock, Threads n) -> [text $ "--optghc=-j" ++ show n]
       (Haddock, Semaphore n) -> [text $ "--optghc=-j" ++ show n]
+      (_, Threads n) | building -> [text $ "-j" ++ show n]
+      _ -> []
+    link = case linker of
+      Linker name | building -> [text $ "-optl-fuse-ld=" ++ name]
       _ -> []
     runtime = case area of
       AsConfigured -> []
@@ -477,6 +512,7 @@ configFile existing config = case existing of
       ]
     mark = \case
       Build -> "-- cabal-tune: build"
+      Rebuild -> "-- cabal-tune: build"
       Haddock -> "-- cabal-tune: haddock"
       Repl -> "-- cabal-tune: repl"
     scenario = configScenario config

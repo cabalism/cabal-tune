@@ -5,6 +5,8 @@ module Tune.Build
   , Scenario (..)
   , Code (..)
   , Parallel (..)
+  , Linker (..)
+  , Edit (..)
   , Config (..)
   , configLabel
   , withoutJobs
@@ -16,26 +18,32 @@ module Tune.Build
   , findHaddock
   , prepare
   , measure
+  , linkers
+  , editedModule
 
     -- * Parts, for testing
   , compilerId
   , semaphoreRefused
   , ghcScript
+  , moduleOf
+  , largestIn
   , haddockScript
   ) where
 
 import Control.Exception (onException)
 import Control.Monad (unless, when)
 import Data.Char (isDigit, isSpace)
-import Data.List (isInfixOf, isPrefixOf, stripPrefix, tails)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sortOn, stripPrefix, tails)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Traversable (for)
 import GHC.Clock (getMonotonicTime)
+import GHC.Conc (getNumProcessors)
 import System.Directory
   ( createDirectoryIfMissing
   , doesDirectoryExist
   , doesFileExist
   , findExecutable
+  , getFileSize
   , getPermissions
   , listDirectory
   , removeDirectoryRecursive
@@ -45,7 +53,7 @@ import System.Directory
   )
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (dropExtension, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (IOMode (ReadMode, WriteMode), readFile', withFile)
 import System.Process
   ( CreateProcess (create_group, env, std_err, std_in, std_out)
@@ -70,7 +78,32 @@ data Setup = Setup
   -- ^ A directory of our own for the wrapper, the builds and the statistics.
   , setupArgs :: [String]
   -- ^ Passed to @cabal build@: targets and any of its options.
+  , setupModule :: Maybe String
+  -- ^ The module that rebuilds are after an edit to, if one was named.
+  , setupEdit :: Edit
+  -- ^ What a rebuild is after.
   }
+
+-- | What has changed before a rebuild. Each has all that the one before
+-- it has, so the difference between two is the time for one more thing.
+data Edit
+  = -- | Nothing, though cabal is made to look: the time it and GHC take to
+    -- find everything up to date.
+    Checked
+  | -- | The executables are gone too, and are linked again.
+    Relinked
+  | -- | And a module's object code is gone, as after an edit to it that
+    -- leaves its interface alone: it is compiled again.
+    Edited
+  deriving (Eq, Show)
+
+-- | The program that links executables.
+data Linker
+  = -- | Whatever GHC uses unless told.
+    UsualLinker
+  | -- | Another, by the name the C compiler's @-fuse-ld@ takes.
+    Linker String
+  deriving (Eq, Show)
 
 -- | The size of GHC's allocation area.
 data Area
@@ -95,6 +128,9 @@ data Scenario
     Build
   | -- | @cabal haddock@, with everything it needs already built.
     Haddock
+  | -- | @cabal build@ of a project that is built already, after an edit to
+    -- one module.
+    Rebuild
   | -- | @cabal repl@ until its first prompt, with the target's own modules
     -- loaded from source and everything it depends on already built.
     Repl
@@ -130,26 +166,35 @@ data Config = Config
   , configParallel :: Parallel
   , configArea :: Area
   , configCode :: Code
+  , configLinker :: Linker
   }
   deriving (Eq, Show)
 
 configLabel :: Config -> String
-configLabel (Config scenario parallel area code) = case (scenario, parallel) of
-  (Build, AsGiven) -> areaLabel area
-  (Haddock, AsGiven) -> case area of
-    AsConfigured -> areaLabel area
-    Megabytes _ -> "haddock " ++ areaFlag area
-  (Build, Semaphore n) -> "-j" ++ show n ++ " --semaphore" ++ with
-  (Build, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
-  (Haddock, Semaphore n) -> "haddock -j" ++ show n ++ with
-  (Haddock, Threads n) -> "haddock -j" ++ show n ++ with
-  (Repl, AsGiven) -> case (area, code) of
-    (AsConfigured, Source) -> areaLabel area
-    (AsConfigured, _) -> repl
-    (Megabytes _, _) -> repl ++ " " ++ areaFlag area
-  (Repl, Semaphore n) -> repl ++ " -j" ++ show n ++ with
-  (Repl, Threads n) -> repl ++ " -j" ++ show n ++ with
+configLabel (Config scenario parallel area code linker) = case linker of
+  Linker name
+    | plain == areaLabel AsConfigured -> name
+    | otherwise -> plain ++ ", " ++ name
+  UsualLinker -> plain
   where
+    plain = case (scenario, parallel) of
+      (Build, AsGiven) -> areaLabel area
+      (Rebuild, AsGiven) -> areaLabel area
+      (Haddock, AsGiven) -> case area of
+        AsConfigured -> areaLabel area
+        Megabytes _ -> "haddock " ++ areaFlag area
+      (Build, Semaphore n) -> "-j" ++ show n ++ " --semaphore" ++ with
+      (Build, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
+      (Rebuild, Semaphore n) -> "-j" ++ show n ++ " --semaphore" ++ with
+      (Rebuild, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
+      (Haddock, Semaphore n) -> "haddock -j" ++ show n ++ with
+      (Haddock, Threads n) -> "haddock -j" ++ show n ++ with
+      (Repl, AsGiven) -> case (area, code) of
+        (AsConfigured, Source) -> areaLabel area
+        (AsConfigured, _) -> repl
+        (Megabytes _, _) -> repl ++ " " ++ areaFlag area
+      (Repl, Semaphore n) -> repl ++ " -j" ++ show n ++ with
+      (Repl, Threads n) -> repl ++ " -j" ++ show n ++ with
     repl = case code of
       Source -> "repl"
       ObjectsFirst -> "objects, first"
@@ -309,11 +354,21 @@ prepare scenario setup = do
         then pure . Left $ out ++ err
         else case scenario of
           Build -> do
-            when ("requires " `isInfixOf` out) $ do
-              putStrLn "Building dependencies first, untimed."
-              _ <- cabalRun Build setup ["--only-dependencies", "-v0"]
-              pure ()
+            dependencies out
             pure $ Right ()
+          Rebuild -> do
+            dependencies out
+            putStrLn "Building once first, untimed."
+            cores <- getNumProcessors
+            let quick = Config Build (Threads . max 1 $ min 8 cores) (Megabytes 64) Source UsualLinker
+            built <- measure setup quick
+            case built of
+              Left failed -> pure $ Left failed
+              Right _ -> do
+                chosen <- chooseEdit setup
+                for chosen $ \(name, cache, objects) -> do
+                  writeFile (editFile setup) . unlines $ name : cache : objects
+                  putStrLn $ "Rebuilds are after an edit to " ++ name ++ "."
           Haddock -> do
             putStrLn "Building and documenting once first, untimed."
             (first, said, failed) <- cabalRun Haddock setup ["-v0"]
@@ -332,20 +387,123 @@ prepare scenario setup = do
                 then Right ()
                 else Left . unlines . lastN 20 . lines $ said ++ failed
 
--- | One clean build, or one run of haddock over what is already built.
+  where
+    dependencies out =
+      when ("requires " `isInfixOf` out) $ do
+        putStrLn "Building dependencies first, untimed."
+        _ <- cabalRun Build setup ["--only-dependencies", "-v0"]
+        pure ()
+
+-- | The linkers on the @PATH@ that GHC can be told to use in place of its
+-- usual one, the fastest first as measured on one project.
+linkers :: IO [Linker]
+linkers =
+  fmap (map Linker . concat) . for [("mold", "mold"), ("lld", "ld.lld"), ("gold", "ld.gold")] $ \(name, program) ->
+    maybe [] (const [name]) <$> findExecutable program
+
+-- | The module that rebuilds are after an edit to, once 'prepare' has
+-- chosen it.
+editedModule :: Setup -> IO String
+editedModule setup = concat . take 1 . lines <$> readFile' (editFile setup)
+
+-- | Choose the module to stand for an edit: the one named, or else the
+-- one with the largest object file in the component with the most of
+-- them, which for most projects is the main library. Gives its name, its
+-- component's record of the last build, and its object files.
+chooseEdit :: Setup -> IO (Either String (String, FilePath, [FilePath]))
+chooseEdit setup = do
+  caches <- filter ((== "cache" </> "build") . lastTwo) <$> filesUnder (buildDir setup)
+  components <- for caches $ \cache -> do
+    let dir = takeDirectory (takeDirectory cache) </> "build"
+    objects <- filter ((== ".o") . takeExtension) <$> filesUnder dir
+    sized <- for objects $ \o -> (,) o <$> getFileSize o
+    pure (cache, dir, sized)
+  pure $ case setupModule setup of
+    Just name ->
+      let suffix = map (\c -> if c == '.' then '/' else c) name ++ ".o"
+       in case [(cache, o) | (cache, _, sized) <- components, (o, _) <- sized, ('/' : suffix) `isSuffixOf` o] of
+            (cache, o) : _ -> Right (name, cache, variants o)
+            [] -> Left $ "no object code for a module named " ++ name ++ " among the project's packages"
+    Nothing -> case largestIn [(cache, dir, sized) | (cache, dir, sized@(_ : _)) <- components] of
+      Just (cache, dir, o) -> Right (moduleOf dir o, cache, variants o)
+      Nothing -> Left "no object code among the project's packages to stand for an edit"
+  where
+    lastTwo path = takeFileName (takeDirectory path) </> takeFileName path
+    -- The same module compiled other ways, if it was.
+    variants o = [dropExtension o ++ ext | ext <- [".o", ".dyn_o", ".p_o"]]
+
+-- | Of some components, each with its object files and their sizes, the
+-- largest object file of the component with the most.
+largestIn :: [(a, b, [(FilePath, Integer)])] -> Maybe (a, b, FilePath)
+largestIn components = case sortOn (\(_, _, sized) -> negate $ length sized) components of
+  (a, b, sized) : _ | (o, _) : _ <- sortOn (negate . snd) sized -> Just (a, b, o)
+  _ -> Nothing
+
+-- | The name of the module an object file is of, given the directory the
+-- component's object files are under.
+moduleOf :: FilePath -> FilePath -> String
+moduleOf dir object =
+  map (\c -> if c == '/' then '.' else c)
+    . dropWhile (== '/')
+    . dropExtension
+    . fromMaybe object
+    $ stripPrefix dir object
+
+-- | The files under a directory, at any depth.
+filesUnder :: FilePath -> IO [FilePath]
+filesUnder dir = do
+  there <- doesDirectoryExist dir
+  entries <- if there then listDirectory dir else pure []
+  fmap concat . for entries $ \entry -> do
+    let path = dir </> entry
+    isDir <- doesDirectoryExist path
+    if isDir then filesUnder path else pure [path]
+
+-- | Undo part of the last build, so that the next has it to do again.
+--
+-- No source file is touched. cabal goes by its own record of the last
+-- build of a component, so that is removed to have it run GHC, and GHC
+-- compiles a module again when its object code is missing. That stands
+-- for an edit that leaves the module's interface as it was; one that
+-- changes it has the modules that import it compiled again as well.
+provoke :: Setup -> IO ()
+provoke setup = do
+  recorded <- lines <$> readFile' (editFile setup)
+  case recorded of
+    _ : cache : objects -> do
+      remove cache
+      when (setupEdit setup /= Checked) $ mapM_ remove =<< executables
+      when (setupEdit setup == Edited) $ mapM_ remove objects
+    _ -> pure ()
+  where
+    remove file = do
+      there <- doesFileExist file
+      when there $ removeFile file
+    -- cabal puts an executable in a directory of its own name.
+    executables =
+      filter (\f -> takeFileName f == takeFileName (takeDirectory f)) <$> filesUnder (buildDir setup)
+
+-- | One clean build, one run of haddock over what is already built, one
+-- start of the repl, or one rebuild.
 measure :: Setup -> Config -> IO (Either String Run)
-measure given (Config scenario parallel area code) = do
+measure given (Config scenario parallel area code linker) = do
   let setup = given{setupArgs = parallelArgs}
-      parallelArgs = case (scenario, parallel) of
-        (Build, Semaphore n) -> withoutJobs (setupArgs given) ++ ["-j" ++ show n, "--semaphore"]
-        (Build, Threads n) -> withoutJobs (setupArgs given) ++ ["-j" ++ show n]
-        (Repl, _) | code /= Source -> setupArgs given ++ ["--repl-options=-fobject-code"]
+      building = scenario `elem` [Build, Rebuild]
+      parallelArgs = case parallel of
+        Semaphore n | building -> withoutJobs (setupArgs given) ++ ["-j" ++ show n, "--semaphore"]
+        Threads n | building -> withoutJobs (setupArgs given) ++ ["-j" ++ show n]
+        _ | scenario == Repl && code /= Source -> setupArgs given ++ ["--repl-options=-fobject-code"]
         _ -> setupArgs given
       -- Given to GHC last by the script, so that it wins over any other.
       ghcJobs = case (scenario, parallel) of
         (Build, Threads n) -> "-j" ++ show n
+        (Rebuild, Threads n) -> "-j" ++ show n
         (Repl, Threads n) -> "-j" ++ show n
         (Repl, Semaphore n) -> "-j" ++ show n
+        _ -> ""
+      -- Given by the script too, to a compiler that makes a component.
+      link = case linker of
+        Linker name | building -> "-optl-fuse-ld=" ++ name
         _ -> ""
       -- Given by the script and not as haddock-options, a change to which
       -- has cabal document the project's other packages again.
@@ -357,6 +515,12 @@ measure given (Config scenario parallel area code) = do
       forHaddock = if scenario == Haddock then areaFlag area else ""
   case scenario of
     Build -> clean setup
+    Rebuild -> do
+      -- Bring everything up to date as these settings have it, so that
+      -- cabal taking up a change to them isn't timed, then undo a part.
+      _ <- cabalRun Build setup ["-v0"]
+      cleanStats setup
+      provoke setup
     Haddock -> cleanStats setup
     Repl -> do
       cleanStats setup
@@ -380,6 +544,7 @@ measure given (Config scenario parallel area code) = do
       let vars =
             [ ("CABAL_TUNE_RTS", forGhc)
             , ("CABAL_TUNE_JOBS", ghcJobs)
+            , ("CABAL_TUNE_LINK", link)
             , ("CABAL_TUNE_HADDOCK_RTS", forHaddock)
             , ("CABAL_TUNE_HADDOCK_JOBS", haddockJobs)
             , ("CABAL_TUNE_STATS", statsDir setup)
@@ -447,7 +612,8 @@ semaphoreRefused said =
 lastN :: Int -> [a] -> [a]
 lastN n xs = drop (length xs - n) xs
 
-binDir, buildDir, statsDir, jobsFile, wrapper, haddockWrapper :: Setup -> FilePath
+binDir, buildDir, statsDir, jobsFile, wrapper, haddockWrapper, editFile :: Setup -> FilePath
+editFile setup = setupWork setup </> "edit"
 binDir setup = setupWork setup </> "bin"
 buildDir setup = setupWork setup </> "build"
 statsDir setup = setupWork setup </> "stats"
@@ -464,6 +630,7 @@ cabalArgs scenario setup extra =
   where
     command = case scenario of
       Build -> ["build"]
+      Rebuild -> ["build"]
       Haddock -> ["haddock", "--with-haddock=" ++ haddockWrapper setup]
       Repl -> ["repl"]
 
@@ -607,13 +774,15 @@ ghcScript ghc =
     , "    esac"
     , "  done"
     , "  ours="
+    , "  link="
     , "  if [ -n \"$make\" ]; then"
     , "    ours=$CABAL_TUNE_JOBS"
+    , "    link=$CABAL_TUNE_LINK"
     , "    if [ -n \"$ours\" ]; then jobs=threads; fi"
     , "    echo $jobs >> \"$CABAL_TUNE_STATS.jobs\""
     , "  fi"
     , "  if [ -n \"$interactive\" ]; then ours=$CABAL_TUNE_JOBS; fi"
-    , "  exec " ++ quote ghc ++ " \"$@\" $ours +RTS $CABAL_TUNE_RTS \\"
+    , "  exec " ++ quote ghc ++ " \"$@\" $ours $link +RTS $CABAL_TUNE_RTS \\"
     , "    \"-t$(mktemp \"$CABAL_TUNE_STATS/XXXXXXXX\")\" --machine-readable -RTS"
     , "else"
     , "  exec " ++ quote ghc ++ " \"$@\""

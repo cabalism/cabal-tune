@@ -42,6 +42,8 @@ main =
     , searchArea
     , haddock
     , repl
+    , rebuild
+    , rebuildSearch
     , semaphore
     , severalDiagnosis
     , severalSearch
@@ -114,6 +116,24 @@ repl = testCase "a diagnosis of the repl, from source and keeping object code" .
   out `has` "objects, first:"
   out `has` "objects, later:"
   out `has` "Keeping object code"
+
+rebuild :: TestTree
+rebuild = testCase "where the time of a rebuild goes" . withProject $ \dir -> do
+  out <- tune dir ["--rebuild", "-j2"]
+  out `has` "Rebuilds are after an edit to "
+  out `has` "A rebuild after an edit to "
+  out `has` "s for cabal and GHC to find what is up to date"
+  out `has` "s linking"
+  out `has` "s compiling the module"
+
+rebuildSearch :: TestTree
+rebuildSearch = testCase "a search of the rebuild" . withProject $ \dir -> do
+  out <- tune dir ["--rebuild", "--search", "-j2"]
+  cores <- getNumProcessors
+  let first = min 8 cores
+  out `has` ("-j" ++ show first ++ ", GHC -j" ++ show first ++ ", -A64m:")
+  assertBool ("neither a recommendation nor a refusal:\n" ++ out) $
+    any (`isInfixOf` out) ["\nUse ", "\nNothing tried was faster"]
 
 -- | What the tool says of @--semaphore@ depends on the cabal and the GHC
 -- on the @PATH@. Where they speak the same version of the protocol GHC
