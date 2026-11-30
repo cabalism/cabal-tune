@@ -47,7 +47,12 @@ import Tune.Report
   , lighter
   , configFile
   , fits
-  , margin
+  , noise
+  , threshold
+  , contenders
+  , deviation
+  , frontier
+  , marked
   , notes
   , stanza
   , table
@@ -248,13 +253,63 @@ chooseTests :: TestTree
 chooseTests =
   testGroup
     "choosing"
-    [ testCase "the margin is 2% when the builds as configured agree" $
-        margin (Row asGiven [run 10 Nothing, run 10 Nothing]) @?= 0.02
-    , testCase "the margin is their spread as a share when that is more" $
-        margin (Row asGiven [run 9 Nothing, run 11 Nothing]) @?= 0.2
-    , testCase "one beats another only by more than the margin" $ do
-        assertBool "5 beats 10" $ beats 0.02 (built asGiven 5 Nothing) base
-        assertBool "9.9 doesn't beat 10" . not $ beats 0.02 (built asGiven 9.9 Nothing) base
+    [ testCase "there is no noise to measure without repeated builds" $
+        noise [base, fast] @?= 0
+    , testCase "the noise is the deviation of repeated builds, in seconds" $
+        -- Two rows of two builds, each 1 s either side of its mean.
+        noise
+          [ Row asGiven [run 9 Nothing, run 11 Nothing]
+          , Row (threads 8 64) [run 4 Nothing, run 6 Nothing]
+          , fast
+          ]
+          @?= sqrt 2
+    , testCase "without noise a difference has to be 2% of the slower" $
+        threshold 0 fast base @?= 0.2
+    , testCase "with noise, two deviations of the difference if that is more" $ do
+        threshold 1 fast base @?= 2 * sqrt 2
+        -- More builds of each narrow it.
+        threshold 1 (Row asGiven [run 5 Nothing, run 5 Nothing]) (Row asGiven [run 10 Nothing, run 10 Nothing])
+          @?= 2
+    , testCase "one beats another only by more than the noise allows" $ do
+        assertBool "5 beats 10" $ beats 0 (built asGiven 5 Nothing) base
+        assertBool "9.9 doesn't beat 10" . not $ beats 0 (built asGiven 9.9 Nothing) base
+        assertBool "8 doesn't beat 10 when builds vary by 1 s" . not $ beats 1 (built asGiven 8 Nothing) base
+    , testCase "builds that vary widen what is taken for the same" $
+        -- As configured 9 s and 11 s: 5 s and 6 s can't be told apart, so
+        -- the one that holds least is chosen.
+        rowConfig (choose Nothing (Row asGiven [run 9 (Just gigabyte), run 11 (Just gigabyte)]) [fast, nearly, slower])
+          @?= rowConfig slower
+    , testCase "the closest built once are built again" $
+        contenders Nothing pandoc tried @?= [threads 24 64, threads 8 128, threads 8 64]
+    , testCase "not those built twice, over the limit or slower than as configured" $ do
+        contenders Nothing pandoc [Row (threads 8 64) [run 34 Nothing, run 34 Nothing]] @?= []
+        contenders (Just $ 2048 * megabyte) pandoc tried @?= [threads 8 64, threads 8 32]
+        contenders Nothing base [built (threads 8 64) 10.5 Nothing] @?= []
+    , testCase "the noise is from the settings tried when those were repeated" $ do
+        -- A search of pandoc. As configured took 74.0 s first and 72.5 s
+        -- last, a gap far wider than the settings tried varied by.
+        let first = Row asGiven [run 74.0 (Just $ 1400 * megabyte), run 72.5 (Just $ 1400 * megabyte)]
+            twice config a b held = Row config [run a (Just $ held * megabyte), run b (Just $ held * megabyte)]
+            again =
+              [ twice (threads 8 64) 28.5 28.5 2150
+              , built (threads 8 32) 29.3 (Just $ 1843 * megabyte)
+              , twice (threads 8 128) 28.0 28.3 3174
+              , twice (threads 24 64) 27.5 27.4 3277
+              ]
+        assertBool "under a second" $ deviation first again < 0.2
+        deviation first [built (threads 8 32) 29.3 Nothing] @?= noise [first]
+        rowConfig (choose Nothing first again) @?= threads 24 64
+        fmap rowConfig (lighter Nothing first again) @?= Just (threads 8 64)
+    , testCase "the frontier leaves out what another beats on time and memory" $
+        -- The semaphore row is slower than -A32m and holds more.
+        frontier (pandoc : tried)
+          @?= [asGiven, threads 8 64, threads 8 32, threads 8 128, threads 24 64]
+    , testCase "there is no frontier where memory isn't known" $
+        frontier [base, built (threads 8 64) 5 Nothing] @?= []
+    , testCase "the table stars the frontier" $ do
+        let said = render $ marked (pandoc : tried)
+        assertBool said $ "-j8, GHC -j8, -A32m *" `isInfixOf` said
+        assertBool said . not $ "-j8 --semaphore, -A64m *" `isInfixOf` said
     , testCase "of those within the margin of the fastest, the least memory" $
         rowConfig (choose Nothing base [fast, nearly, slower]) @?= rowConfig nearly
     , testCase "nothing faster leaves the build as configured" $

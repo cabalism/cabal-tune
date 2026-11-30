@@ -5,11 +5,15 @@ module Tune.Report
   , seconds
   , peak
   , mean
-  , spread
-  , margin
+  , noise
+  , deviation
+  , threshold
   , beats
   , choose
   , lighter
+  , contenders
+  , frontier
+  , marked
   , fits
   , diagnosis
   , table
@@ -17,6 +21,7 @@ module Tune.Report
   , stanza
   , configFile
   , notes
+  , refusals
   , replSummary
   ) where
 
@@ -64,42 +69,68 @@ peak = fmap maximum . traverse runPeak . rowRuns
 mean :: [Double] -> Double
 mean xs = sum xs / fromIntegral (length xs)
 
--- | The gap between the slowest and the fastest of some builds.
-spread :: [Run] -> Double
-spread runs = maximum times - minimum times
-  where
-    times = map runSeconds runs
-
 -- | How long a row's builds took, on average.
 seconds :: Row -> Double
 seconds = mean . map runSeconds . rowRuns
 
--- | A difference smaller than this share of a build's time is taken for
--- noise: the spread between the builds as configured as a share of their
--- time, or 2% if that is more. A share and not so many seconds, because
--- the builds compared can be several times faster than those.
-margin :: Row -> Double
-margin base = (spread (rowRuns base) / seconds base) `max` 0.02
+-- | The standard deviation, in seconds, of builds with the same settings:
+-- pooled over the rows that have more than one build, and zero if none
+-- has.
+--
+-- In seconds and not as a share of the time: measured over repeated
+-- builds, a 30 s build and a 74 s build of the same packages both varied
+-- by about 0.2 s.
+noise :: [Row] -> Double
+noise rows
+  | freedom == 0 = 0
+  | otherwise = sqrt $ sum squares / fromIntegral freedom
+  where
+    repeated = [map runSeconds runs | Row _ runs <- rows, length runs > 1]
+    freedom = sum [length times - 1 | times <- repeated]
+    squares = [(t - mean times) ^ (2 :: Int) | times <- repeated, t <- times]
+
+-- | The noise for choosing among what a search tried. From the settings
+-- tried, where any were built more than once, and otherwise from the
+-- builds as configured. Those are the first and the last builds of a
+-- search, so the gap between them holds whatever changed on the machine
+-- in between as well, and the first is often the slower for coming to
+-- cold caches.
+deviation :: Row -> [Row] -> Double
+deviation base rows
+  | any ((> 1) . length . rowRuns) rows = noise rows
+  | otherwise = noise [base]
+
+-- | The least difference in seconds between two rows that is taken for
+-- real: two standard deviations of the difference between their means,
+-- or 2% of the slower's time if that is more. The first asks whether the
+-- difference is there at all and the second whether it is worth having.
+threshold :: Double -> Row -> Row -> Double
+threshold varying a b =
+  (2 * varying * sqrt (1 / builds a + 1 / builds b))
+    `max` (0.02 * max (seconds a) (seconds b))
+  where
+    builds = fromIntegral . length . rowRuns
 
 -- | Whether the first row's builds were faster than the second's by more
--- than a margin.
+-- than the noise allows for.
 beats :: Double -> Row -> Row -> Bool
-beats noise a b = seconds a < (1 - noise) * seconds b
+beats varying a b = seconds b - seconds a > threshold varying a b
 
 -- | Of the rows that fit in the memory allowed, beat the build as
--- configured by more than the margin and build within the margin of the
--- fastest, the one that holds the least memory, or the earliest of them
--- where memory isn't known. The build as configured if there is none.
+-- configured and aren't beaten by the fastest, the one that holds the
+-- least memory, or the earliest of them where memory isn't known. The
+-- build as configured if there is none.
 choose :: Maybe Integer -> Row -> [Row] -> Row
 choose budget base rows =
   fromMaybe base . listToMaybe . sortOn (fromMaybe 0 . peak) . filter good $ rows
   where
-    best = minimum . map seconds $ base : filter (fits budget) rows
+    best = minimumOn seconds $ base : filter (fits budget) rows
     good r =
       fits budget r
-        && beats noise r base
-        && seconds r <= (1 + noise) * best
-    noise = margin base
+        && beats varying r base
+        && not (beats varying best r)
+    varying = deviation base rows
+    minimumOn f = foldr1 $ \a b -> if f a <= f b then a else b
 
 -- | Settings that hold a good deal less memory than those chosen for
 -- little more time, if there are any: of the rows that fit in the memory
@@ -107,19 +138,37 @@ choose budget base rows =
 -- the chosen row and hold at most four fifths of its memory, the one that
 -- holds the least.
 --
--- The choice keeps to the margin of the fastest, and a row just outside
+-- The choice keeps to the noise of the fastest, and a row just outside
 -- it can cost far less memory. This is that row.
 lighter :: Maybe Integer -> Row -> [Row] -> Maybe Row
 lighter budget base rows = do
   most <- peak chosen
   let good r =
         fits budget r
-          && beats (margin base) r base
+          && beats (deviation base rows) r base
           && seconds r <= 1.05 * seconds chosen
           && maybe False (\held -> 5 * held <= 4 * most) (peak r)
   listToMaybe . sortOn (fromMaybe 0 . peak) . filter good $ rows
   where
     chosen = choose budget base rows
+
+-- | The settings worth building once more before choosing: of the rows
+-- built only once that fit in the memory allowed and are faster than the
+-- build as configured, the three fastest within 5% of the fastest. The
+-- choice is among these, and a second build of each says how much builds
+-- with the same settings vary.
+contenders :: Maybe Integer -> Row -> [Row] -> [Config]
+contenders budget base rows =
+  map rowConfig . take 3 . sortOn seconds $
+    [ r
+    | r <- fitting
+    , length (rowRuns r) == 1
+    , seconds r < seconds base
+    , seconds r <= 1.05 * fastest
+    ]
+  where
+    fitting = filter (fits budget) rows
+    fastest = minimum . map seconds $ fitting
 
 -- | Whether a row's builds kept within the memory allowed.
 fits :: Maybe Integer -> Row -> Bool
@@ -184,12 +233,40 @@ diagnosis row =
       Haddock -> ("The haddock run", "Haddock and GHC")
       Repl -> ("Starting the repl", "GHC")
 
+-- | The settings that no others were both faster than and held less
+-- memory than: the trade-offs worth choosing among. None where the memory
+-- of some row isn't known.
+frontier :: [Row] -> [Config]
+frontier rows = case traverse peak rows of
+  Nothing -> []
+  Just _ -> [rowConfig r | r <- rows, not $ any (`dominates` r) rows]
+  where
+    a `dominates` b =
+      seconds a <= seconds b
+        && peak a <= peak b
+        && (seconds a < seconds b || peak a < peak b)
+
 table :: [Row] -> Doc
-table rows = vcat . map (text . trimEnd . unwords) . pad $ header : map cells rows
+table = tableWith []
+
+-- | The table with a star against each of the settings on the 'frontier',
+-- and a line to say what the star means.
+marked :: [Row] -> Doc
+marked rows = case frontier rows of
+  [] -> table rows
+  best ->
+    vcat
+      [ tableWith best rows
+      , text ""
+      , text "* no other settings were both faster and held less memory at once."
+      ]
+
+tableWith :: [Config] -> [Row] -> Doc
+tableWith starred rows = vcat . map (text . trimEnd . unwords) . pad $ header : map cells rows
   where
     header = ["settings", "time (s)", "GC (s)", "GC share", "largest process", "most at once"]
     cells row =
-      [ configLabel $ rowConfig row
+      [ configLabel (rowConfig row) ++ (if rowConfig row `elem` starred then " *" else "")
       , range . map runSeconds . rowRuns $ row
       , fixed 1 $ statGc s
       , percent $ gcShare s
@@ -226,8 +303,8 @@ verdict written budget base rows
   | rowConfig chosen == rowConfig base =
       vcat
         [ text "Nothing tried was faster than the settings as configured by more than"
-        , text (percent noise)
-            <> text ", the difference taken for noise. Leave the settings as they are."
+        , text (fixed 1 least)
+            <+> text "s, the difference taken for noise. Leave the settings as they are."
         , overBudget
         ]
   | otherwise =
@@ -258,7 +335,10 @@ verdict written budget base rows
   where
     chosen = choose budget base rows
     config = rowConfig chosen
-    noise = margin base
+    -- Against the fastest of what was tried.
+    least = case sortOn seconds $ filter (fits budget) rows of
+      fastest : _ -> threshold (deviation base rows) fastest base
+      [] -> threshold (noise [base]) base base
     atOnce = case (peak base, peak chosen) of
       (Just before, Just after) ->
         hsep
@@ -403,12 +483,12 @@ configFile existing config = case existing of
     -- The lines of each part. Lines before any mark are from a version
     -- that wrote only the build's settings.
     parts ls = case break isMark ls of
-      (before, rest) -> [(Build, before) | not (null before)] ++ marked rest
-    marked = \case
+      (before, rest) -> [(Build, before) | not (null before)] ++ markedParts rest
+    markedParts = \case
       [] -> []
       m : rest ->
         let (body, more) = break isMark rest
-         in [(which, body) | Just which <- [whose m]] ++ marked more
+         in [(which, body) | Just which <- [whose m]] ++ markedParts more
     isMark l = l `elem` map mark [Build, Haddock]
     whose m = listToMaybe [which | which <- [Build, Haddock], mark which == m]
     assemble kept =
@@ -456,6 +536,24 @@ notes (Row config runs)
       , "side by side but doesn't make GHC compile in parallel. For that, add"
       , "--semaphore, or -jN to ghc-options."
       ]
+
+-- | A warning when the settings a search tried with the semaphore built
+-- no faster for it, because cabal and GHC don't speak the same version of
+-- its protocol. Nothing when the build as configured has the same
+-- warning already.
+refusals :: Row -> [Row] -> Doc
+refusals base rows
+  | any runSemaphoreRefused (rowRuns base) = empty
+  | any (any runSemaphoreRefused . rowRuns) rows =
+      vcat . map text $
+        [ ""
+        , "Note: --semaphore had no effect in the builds that tried it. This cabal"
+        , "and this GHC speak different versions of the semaphore protocol, so in"
+        , "those GHC compiled one module at a time, as with -jN alone. cabal speaks"
+        , "version 2 from 3.18, and a GHC that does has a \"Semaphore version\" line"
+        , "in ghc --info."
+        ]
+  | otherwise = empty
 
 -- | The two ways to run the repl side by side: loading from source at
 -- every start, and keeping object code. Each is given the settings its

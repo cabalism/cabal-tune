@@ -38,7 +38,7 @@ in parallel.
 $ cabal-tune --search --max-memory 8g -O0 -j8 all
 ```
 
-then repeats the build with other settings, about eight builds in all, and
+then repeats the build with other settings, about a dozen builds in all, and
 says which to use and what they cost in memory.
 
 Everything from the first argument that isn't one of `cabal-tune`'s own
@@ -98,28 +98,38 @@ puts in its own.
    The section on jobs below has the timings for each.
 
 With `--search` it settles one thing at a time. Measured, the settings turned
-out nearly independent of each other, so this finds in about eight builds
+out nearly independent of each other, so this finds in about a dozen builds
 what trying every combination would take dozens to find.
 
 1. The build as given, for comparison.
 2. How GHC compiles in parallel: with threads of its own, then by the
    semaphore, both with eight jobs (or as many as the machine has cores, if
-   fewer) and a 64 MB area.
+   fewer) and a 64 MB area. Then the semaphore again with as many jobs as
+   the machine has cores. The semaphore shares its jobs among every GHC,
+   where eight jobs of GHCs with eight threads each can run up to 64
+   threads, so with the same `-j` the semaphore is held to fewer.
 3. The area, for whichever won: 32 and 128 MB, and then 16 or 256 MB if that
    direction is still gaining.
-4. The jobs: as many as the machine has cores.
+4. The jobs: as many as the machine has cores, if the winner had fewer.
 5. If nothing so far keeps within `--max-memory`, smaller areas and then
    fewer jobs, until something does.
 6. The build as given again. If it now takes a different time, something else
-   was using the machine, and the tool says so and widens what it takes for
-   noise.
+   was using the machine, and the tool says so.
+7. The closest again: up to three of the settings within 5% of the fastest.
 
-It takes a difference for real only if it is more than 2% of the build's
-time, or more than the spread between the builds as given if that is larger.
-Of the settings that build within that margin of the fastest it recommends
-the one that held the least memory. If other settings took no more than 5%
-longer and held a fifth less memory or better, it gives those as well, with
-what they cost in time and save in memory.
+The settings built twice say how much a build varies, as a standard deviation
+in seconds. The two builds as given aren't counted with them unless nothing
+else was built twice: they are the first and last of the search, and the first
+is often slower for coming to cold caches. In seconds because, measured over
+repeated builds, a 30 s build and a 74 s build of the same packages both
+varied by about 0.2 s. It takes a difference for real only if it is more than
+two standard deviations of that difference, and more than 2% of the slower
+build's time. Of the settings the fastest doesn't beat by that much it
+recommends the one that held the least memory. The table has a star against
+each of the settings that no others were both faster than and held less memory
+than, which are the trade-offs worth choosing among. If other settings took no
+more than 5% longer and held a fifth less memory or better, it gives those as
+well, with what they cost in time and save in memory.
 
 The setting it recommends goes in `cabal.project.local`, or under
 `program-default-options` in cabal's configuration file to apply to every

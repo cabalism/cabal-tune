@@ -35,9 +35,12 @@ import Tune.Report
   , configFile
   , diagnosis
   , fits
+  , marked
   , beats
-  , margin
+  , contenders
+  , noise
   , notes
+  , refusals
   , peak
   , replSummary
   , rowArea
@@ -121,7 +124,8 @@ main = do
       rows <- case optSizes opts of
         Just sizes -> traverse (row setup runs . area) sizes
         Nothing -> climb setup runs base [16, 32, 64, 128, 256]
-      report opts root budget base rows empty
+      confirmed <- confirm setup budget base rows
+      report opts root budget base confirmed empty
     SearchAll -> do
       before <- row setup runs asGiven
       rows <- case scenario of
@@ -129,7 +133,7 @@ main = do
         Haddock -> exploreThreads 4 8 setup runs budget before
         Repl -> exploreThreads 8 4 setup runs budget before
       -- The first build again, last, to see whether the machine has kept
-      -- its speed. The gap between the two also widens the margin.
+      -- its speed. The gap between the two also counts as noise.
       after <- row setup 1 asGiven
       let base = before{rowRuns = rowRuns before ++ rowRuns after}
       case scenario of
@@ -151,7 +155,9 @@ main = do
             , replSummary root budget (base, sources) (first, firsts) laters
             , drift before after
             ]
-        _ -> report opts root budget base rows $ drift before after
+        _ -> do
+          confirmed <- confirm setup budget base rows
+          report opts root budget base confirmed $ drift before after
 
 -- | Say what the search found, and write the settings if asked to.
 report :: Opts -> FilePath -> Maybe Integer -> Row -> [Row] -> Doc -> IO ()
@@ -174,12 +180,28 @@ report opts root budget base rows extra = do
     _ -> pure Nothing
   putStrLn . render . vcat $
     [ text ""
-    , table (base : rows)
+    , marked (base : rows)
     , text ""
     , verdict written budget base rows
     , extra
     , notes base
+    , refusals base rows
     ]
+
+-- | Build the closest of the settings once more, so that the choice among
+-- them rests on two builds of each and on how much those two differ.
+confirm :: Setup -> Maybe Integer -> Row -> [Row] -> IO [Row]
+confirm setup budget base rows = case contenders budget base rows of
+  [] -> pure rows
+  close -> do
+    putStrLn "The closest again, to tell them apart."
+    traverse (again close) rows
+  where
+    again close r
+      | rowConfig r `elem` close = do
+          more <- attempt setup 1 $ rowConfig r
+          pure $ maybe r (\m -> r{rowRuns = rowRuns r ++ rowRuns m}) more
+      | otherwise = pure r
 
 -- | A warning when the first build took much longer or shorter the second
 -- time than the first.
@@ -234,15 +256,15 @@ show1 x = show (fromIntegral (round (10 * x) :: Int) / 10 :: Double)
 
 -- | Try larger areas. Once one has beaten the build as configured, stop
 -- when two in a row fail to beat the fastest so far by more than the
--- margin. Before that, go on: small areas can be slower and large ones
--- faster.
+-- noise allows. Before that, go on: small areas can be slower and large
+-- ones faster.
 climb :: Setup -> Int -> Row -> [Int] -> IO [Row]
 climb setup runs base = go base False (0 :: Int)
   where
     go _ _ _ [] = pure []
     go best gained misses (megabytes : sizes) = do
       r <- row setup runs (rowConfig base){configArea = Megabytes megabytes}
-      let better = beats (margin base) r best
+      let better = beats (noise [base]) r best
           misses' = if better then 0 else misses + 1
           best' = if seconds r < seconds best then r else best
       if (gained || better) && misses' >= 2
@@ -251,15 +273,18 @@ climb setup runs base = go base False (0 :: Int)
 
 -- | Look for the fastest way to run the build, one setting at a time.
 -- The settings turned out nearly independent of each other when measured,
--- so this takes about eight builds where trying every combination would
+-- so this takes about ten builds where trying every combination would
 -- take dozens.
 --
 -- 1. How GHC compiles in parallel: by cabal's semaphore, or with threads
 --    of its own. Both with a 64 MB area, since the area changes which wins.
+--    The semaphore shares its jobs among every GHC, where eight jobs of
+--    GHCs with eight threads each can run up to 64, so the semaphore is
+--    also tried with as many jobs as the machine has cores.
 -- 2. The area, for the winner: half and double, and further out in
 --    whichever direction is still gaining.
--- 3. The jobs: as many as the machine has cores, if that is more than the
---    eight (or fewer) of the first two steps.
+-- 3. The jobs: as many as the machine has cores, if that is more than
+--    the winner had.
 -- 4. If everything so far holds more memory than allowed, smaller areas
 --    and then fewer jobs until something fits.
 explore :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
@@ -267,34 +292,39 @@ explore setup runs budget base = do
   cores <- getNumProcessors
   let first = max 1 $ min 8 cores
       try = attempt setup runs
-      noise = margin base
+      deviation = noise [base]
   threads <- try $ Config Build (Threads first) (Megabytes 64) Source
   semaphore <- try $ Config Build (Semaphore first) (Megabytes 64) Source
-  case pick noise threads semaphore of
+  shared <-
+    if cores > first
+      then try $ Config Build (Semaphore cores) (Megabytes 64) Source
+      else pure Nothing
+  case pick deviation threads $ pick deviation semaphore shared of
     Nothing -> pure []
     Just start -> do
-      let mode = case configParallel $ rowConfig start of
-            Semaphore _ -> Semaphore
-            _ -> Threads
-          with n megabytes = Config Build (mode n) (Megabytes megabytes) Source
+      let (mode, jobs) = case configParallel $ rowConfig start of
+            Semaphore n -> (Semaphore, n)
+            Threads n -> (Threads, n)
+            AsGiven -> (Threads, first)
+          with megabytes = Config Build (mode jobs) (Megabytes megabytes) Source
       -- Step 2.
-      half <- try $ with first 32
-      double <- try $ with first 128
+      half <- try $ with 32
+      double <- try $ with 128
       let near = start : catMaybes [half, double]
-          fastest = minimum . map seconds $ near
-          gaining r = seconds r <= (1 + noise) * fastest
-          leading r = all (beats noise r) [o | o <- near, rowConfig o /= rowConfig r]
-      quarter <- if maybe False gaining half then try $ with first 16 else pure Nothing
-      fourfold <- if maybe False leading double then try $ with first 256 else pure Nothing
+          fastest = minimumOn seconds near
+          gaining r = not $ beats deviation fastest r
+          leading r = all (beats deviation r) [o | o <- near, rowConfig o /= rowConfig r]
+      quarter <- if maybe False gaining half then try $ with 16 else pure Nothing
+      fourfold <- if maybe False leading double then try $ with 256 else pure Nothing
       let areas = near ++ catMaybes [quarter, fourfold]
           settled = choose budget base areas
           fitting = any (fits budget) areas
       -- Step 3, unless nothing so far fits, when more jobs won't either.
       more <-
-        if cores > first && fitting && rowConfig settled /= rowConfig base
+        if cores > jobs && fitting && rowConfig settled /= rowConfig base
           then try $ Config Build (mode cores) (rowArea settled) Source
           else pure Nothing
-      let tried = catMaybes [threads, semaphore] ++ drop 1 areas ++ catMaybes [more]
+      let tried = catMaybes [threads, semaphore, shared] ++ drop 1 areas ++ catMaybes [more]
       -- Step 4, from whichever held the least.
       smaller <-
         if isJust budget && not fitting
@@ -306,11 +336,11 @@ explore setup runs budget base = do
           else pure []
       pure $ tried ++ smaller
   where
-    -- The faster, or if neither is by more than the margin, the one that
+    -- The faster, or if neither is by more than the noise allows, the one that
     -- held less memory.
-    pick noise (Just a) (Just b)
-      | beats noise a b = Just a
-      | beats noise b a = Just b
+    pick deviation (Just a) (Just b)
+      | beats deviation a b = Just a
+      | beats deviation b a = Just b
       | fromMaybe 0 (peak a) <= fromMaybe 0 (peak b) = Just a
       | otherwise = Just b
     pick _ a b = listToMaybe $ catMaybes [a, b]
@@ -334,7 +364,7 @@ exploreThreads usual other setup runs budget base = do
   cores <- getNumProcessors
   let first = max 1 $ min usual cores
       try = attempt setup runs
-      noise = margin base
+      deviation = noise [base]
       -- What is run, and for the repl how it loads modules, as the first.
       given = rowConfig base
       with n megabytes = given{configParallel = Threads n, configArea = Megabytes megabytes}
@@ -345,9 +375,9 @@ exploreThreads usual other setup runs budget base = do
       half <- try $ with first 32
       double <- try $ with first 128
       let near = start : catMaybes [half, double]
-          fastest = minimum . map seconds $ near
-          gaining r = seconds r <= (1 + noise) * fastest
-          leading r = all (beats noise r) [o | o <- near, rowConfig o /= rowConfig r]
+          fastest = foldr1 (\a b -> if seconds a <= seconds b then a else b) near
+          gaining r = not $ beats deviation fastest r
+          leading r = all (beats deviation r) [o | o <- near, rowConfig o /= rowConfig r]
       quarter <- if maybe False gaining half then try $ with first 16 else pure Nothing
       fourfold <- if maybe False leading double then try $ with first 256 else pure Nothing
       let areas = near ++ catMaybes [quarter, fourfold]
