@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Monad (replicateM)
+import Control.Monad (replicateM, when)
 import Data.List (nub)
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, maybeToList)
 import System.Directory
@@ -30,9 +30,11 @@ import Tune.Build
   , linkers
   , measure
   , prepare
+  , split
   )
 import Tune.Cores (usableCores)
-import Tune.Options (Opts (..), Search (..), options, withoutCompiler, withoutHaddock)
+import Tune.Fit (design, next)
+import Tune.Options (Method (..), Opts (..), Search (..), options, withoutCompiler, withoutHaddock)
 import Tune.Report
   ( Row (..)
   , choose
@@ -146,7 +148,7 @@ main = do
       warm scenario setup
       before <- row setup runs asGiven
       rows <- case scenario of
-        Build -> explore setup runs budget before
+        Build -> explore (optMethod opts) setup runs budget before
         Rebuild -> exploreRebuild setup runs budget before
         Haddock -> exploreThreads 4 8 setup runs budget before
         Repl -> exploreThreads 8 4 setup runs budget before
@@ -318,31 +320,50 @@ climb setup runs base = go base False (0 :: Int)
 --    whichever direction is still gaining.
 -- 3. The jobs: as many as the machine has cores, if that is more than
 --    the winner had, and half as many on a machine of eight cores or
---    fewer.
+--    fewer. Then jobs and threads that differ: half the jobs with twice
+--    the threads, and twice the jobs with the same threads.
 -- 4. Another linker, if one is installed, with the best so far, and if
 --    that gains, with the settings that hold less memory too.
 -- 5. If everything so far holds more memory than allowed, smaller areas
 --    and then fewer jobs until something fits.
-explore :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
-explore setup runs budget base = do
+--
+-- With a fit, steps 1 and 3 give way to builds spread over the jobs and
+-- the threads, a surface fitted to them, and the builds it expects to be
+-- fastest: see 'guided'.
+explore :: Method -> Setup -> Int -> Maybe Integer -> Row -> IO [Row]
+explore method setup runs budget base = do
   cores <- usableCores
   let first = max 1 $ min 8 cores
       try = attempt setup runs
       deviation = noise [base]
-  threads <- try $ Config Build (Threads first) (Megabytes 64) Source UsualLinker
-  semaphore <- try $ Config Build (Semaphore first) (Megabytes 64) Source UsualLinker
+      at parallel = Config Build parallel (Megabytes 64) Source UsualLinker
+      -- Too small a machine has no seven different builds to fit to.
+      fitted = method == Fit && length (design cores) >= 7
+  when (method == Fit && not fitted) $
+    putStrLn "Too few cores to fit a surface to, so searching a step at a time."
+  -- Step 1. With a fit, the semaphore is tried once, with every core.
+  spread <-
+    if fitted
+      then guided try cores . catMaybes =<< traverse (try . at . uncurry split) (design cores)
+      else maybeToList <$> try (at $ Threads first)
+  semaphore <- if fitted then pure Nothing else try . at $ Semaphore first
   shared <-
-    if cores > first
-      then try $ Config Build (Semaphore cores) (Megabytes 64) Source UsualLinker
+    if cores > first || fitted
+      then try . at $ Semaphore cores
       else pure Nothing
+  let threads = case spread of
+        [] -> Nothing
+        rows -> Just $ minimumOn seconds rows
+      begun = spread ++ catMaybes [semaphore, shared]
   case pick deviation threads $ pick deviation semaphore shared of
     Nothing -> pure []
     Just start -> do
       let (mode, jobs) = case configParallel $ rowConfig start of
             Semaphore n -> (Semaphore, n)
             Threads n -> (Threads, n)
+            Split j t -> (Threads, max j t)
             AsGiven -> (Threads, first)
-          with megabytes = Config Build (mode jobs) (Megabytes megabytes) Source UsualLinker
+          with megabytes = (rowConfig start){configArea = Megabytes megabytes}
       -- Step 2.
       half <- try $ with 32
       double <- try $ with 128
@@ -355,19 +376,34 @@ explore setup runs budget base = do
       let areas = near ++ catMaybes [quarter, fourfold]
           settled = choose budget base areas
           fitting = any (fits budget) areas
-      -- Step 3, unless nothing so far fits, when more jobs won't either.
+          -- Step 3 is for a search by steps, and not when nothing so far
+          -- fits, when more jobs won't either.
+          stepping = not fitted && fitting && rowConfig settled /= rowConfig base
+          also parallel = Config Build parallel (rowArea settled) Source UsualLinker
       more <-
-        if cores > jobs && fitting && rowConfig settled /= rowConfig base
-          then try $ Config Build (mode cores) (rowArea settled) Source UsualLinker
+        if stepping && cores > jobs
+          then try . also $ mode cores
           else pure Nothing
       -- On a small machine, half the cores too: the count can be of
       -- hyperthreads, or of cores shared with other virtual machines.
       let halved = cores `div` 2
       fewer <-
-        if cores <= 8 && halved >= 1 && halved /= jobs && fitting && rowConfig settled /= rowConfig base
-          then try $ Config Build (mode halved) (rowArea settled) Source UsualLinker
+        if stepping && cores <= 8 && halved >= 1 && halved /= jobs
+          then try . also $ mode halved
           else pure Nothing
-      let sofar = catMaybes [threads, semaphore, shared] ++ drop 1 areas ++ catMaybes [more, fewer]
+      -- Jobs and threads that differ: fewer packages at once with more
+      -- threads each, and the reverse. Measured, a project's own packages
+      -- wanted the first and a build from an empty store the second.
+      let twice = min cores $ 2 * jobs
+          crosses =
+            [ c
+            | stepping
+            , Threads _ <- [configParallel $ rowConfig start]
+            , c <- nub [also $ split (max 1 $ jobs `div` 2) twice, also $ split twice jobs]
+            , c `notElem` map rowConfig (begun ++ areas ++ catMaybes [more, fewer])
+            ]
+      crossed <- catMaybes <$> traverse try crosses
+      let sofar = begun ++ drop 1 areas ++ catMaybes [more, fewer] ++ crossed
           leader = choose budget base sofar
       -- Step 4: the first other linker there is, the fastest known first.
       found <- linkers
@@ -402,6 +438,25 @@ explore setup runs budget base = do
       | otherwise = Just b
     pick _ a b = listToMaybe $ catMaybes [a, b]
     minimumOn f = foldr1 $ \a b -> if f a <= f b then a else b
+
+-- | Go on from builds spread over jobs and threads: fit a surface to
+-- them, build where it expects the fastest if that is expected to beat
+-- the fastest so far by 2%, fit again, and so on for four builds at most.
+guided :: (Config -> IO (Maybe Row)) -> Int -> [Row] -> IO [Row]
+guided try cores = go (4 :: Int)
+  where
+    go 0 rows = pure rows
+    go n rows = case next 0.02 cores [(p, seconds r) | r <- rows, Just p <- [numbers r]] of
+      Nothing -> pure rows
+      Just (jobs, threads) -> do
+        let config = Config Build (split jobs threads) (Megabytes 64) Source UsualLinker
+        putStrLn $ "The fit expects this to be faster: " ++ configLabel config
+        built <- try config
+        maybe (pure rows) (\r -> go (n - 1) $ rows ++ [r]) built
+    numbers r = case configParallel $ rowConfig r of
+      Threads n -> Just (n, n)
+      Split j t -> Just (j, t)
+      _ -> Nothing
 
 -- | Look for the fastest rebuild after an edit to one module: threads
 -- for GHC and a 64 MB area, then each other linker installed with
@@ -508,5 +563,6 @@ shrink try budget done config@(Config _ parallel area _ _) = go $ filter (`notEl
     (mode, jobs) = case parallel of
       Semaphore n -> (Semaphore, n)
       Threads n -> (Threads, n)
+      Split j t -> (Threads, max j t)
       AsGiven -> (Threads, 1)
     fewerJobs = takeWhile (>= 2) . drop 1 . iterate (`div` 2) $ jobs

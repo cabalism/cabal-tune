@@ -1,7 +1,8 @@
 -- | Tests of the parts that don't need a build.
 module Main (main) where
 
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, nub)
+import Data.Maybe (isNothing)
 import System.Directory
   ( createDirectory
   , doesFileExist
@@ -14,7 +15,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (CreateProcess (env), proc, readCreateProcess)
 import Test.Tasty (TestTree, defaultMain, testGroup)
-import Test.Tasty.HUnit (assertBool, testCase, (@?=))
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 import Text.PrettyPrint (render)
 import Tune.Build
   ( Area (..)
@@ -32,12 +33,15 @@ import Tune.Build
   , largestIn
   , moduleOf
   , semaphoreRefused
+  , split
   , withoutJobs
   )
 import Tune.Cores (ancestors, ownGroup, quota, quotaV1)
+import Tune.Fit (candidates, design, next, quadratic)
 import Tune.Memory (residentPages)
 import Tune.Options
-  ( Opts (..)
+  ( Method (..)
+  , Opts (..)
   , Search (..)
   , options
   , size
@@ -74,6 +78,7 @@ main =
     , planTests
     , statsTests
     , coreTests
+    , fitTests
     , memoryTests
     , chooseTests
     , stanzaTests
@@ -98,6 +103,10 @@ optionTests =
     , testCase "no options is a diagnosis of the build" $ do
         fmap optSearch (options []) @?= Right Diagnose
         fmap optScenario (options []) @?= Right Build
+    , testCase "the method of a search" $ do
+        fmap optMethod (options ["--search"]) @?= Right Steps
+        fmap optMethod (options ["--search=fit", "all"]) @?= Right Fit
+        fmap optSearch (options ["--search=fit", "all"]) @?= Right SearchAll
     , testCase "a rebuild, and the module edited" $ do
         let parsed = options ["--rebuild", "--edit", "A.B", "--search", "all"]
         fmap optScenario parsed @?= Right Rebuild
@@ -169,6 +178,10 @@ labelTests =
         configLabel (Config Build AsGiven (Megabytes 64) Source UsualLinker) @?= "-A64m"
         configLabel (Config Build (Threads 8) (Megabytes 32) Source UsualLinker) @?= "-j8, GHC -j8, -A32m"
         configLabel (Config Build (Semaphore 8) AsConfigured Source UsualLinker) @?= "-j8 --semaphore"
+    , testCase "jobs and threads that differ" $ do
+        configLabel (Config Build (split 4 16) (Megabytes 64) Source UsualLinker) @?= "-j4, GHC -j16, -A64m"
+        split 8 8 @?= Threads 8
+        split 4 16 @?= Split 4 16
     , testCase "another linker" $ do
         configLabel (Config Build AsGiven AsConfigured Source (Linker "mold")) @?= "mold"
         configLabel (Config Build (Threads 8) (Megabytes 32) Source (Linker "mold")) @?= "-j8, GHC -j8, -A32m, mold"
@@ -227,6 +240,58 @@ statsTests =
     , testCase "the share of time collecting garbage" $ do
         gcShare (Stats 3 1 0 0 1) @?= 0.25
         gcShare mempty @?= 0
+    ]
+
+-- | Pandoc's own packages built with a 64 MB area: cabal's jobs, GHC's
+-- threads and the seconds.
+grid :: [((Int, Int), Double)]
+grid =
+  [ ((j, t), s)
+  | (j, row) <- zip levels times
+  , (t, s) <- zip levels row
+  ]
+  where
+    levels = [1, 2, 4, 8, 16]
+    times =
+      [ [77.1, 51.7, 38.8, 33.4, 32.1]
+      , [75.2, 48.4, 35.7, 30.4, 29.5]
+      , [75.0, 48.6, 35.7, 30.4, 29.2]
+      , [74.7, 48.5, 35.6, 30.4, 29.5]
+      , [75.3, 49.0, 35.9, 30.4, 29.3]
+      ]
+
+fitTests :: TestTree
+fitTests =
+  testGroup
+    "the fitted surface"
+    [ testCase "no fit to fewer than seven builds, or to builds in a line" $ do
+        assertBool "six" . isNothing . quadratic $ take 6 grid
+        assertBool "one row of the grid" . isNothing $ quadratic [p | p@((j, _), _) <- grid, j == 1]
+    , testCase "fitted to nine builds it predicts the other sixteen within 4%" $ do
+        let nine = [p | p@((j, t), _) <- grid, j `elem` [1, 4, 16], t `elem` [1, 4, 16]]
+        case quadratic nine of
+          Nothing -> assertFailure "no fit"
+          Just predict -> do
+            let errors = [abs (predict p / s - 1) | (p, s) <- grid, (p, s) `notElem` nine]
+            assertBool (show $ maximum errors) $ maximum errors < 0.04
+    , testCase "seven builds to start from, within the cores" $ do
+        design 24 @?= [(12, 12), (24, 24), (6, 24), (24, 6), (6, 6), (6, 12), (12, 6)]
+        length (design 8) @?= 7
+        assertBool "too small a machine" $ length (design 2) < 7
+    , testCase "the candidates are powers of two and the design's own numbers, not far below it" $ do
+        nub (map fst $ candidates 24) @?= [4, 6, 8, 12, 16, 24]
+        nub (map fst $ candidates 8) @?= [1, 2, 4, 8]
+    , testCase "the next build is where the surface is lowest, if low enough" $ do
+        -- Nine builds with four threads at most, where sixteen are best.
+        let few = [p | p@((j, t), _) <- grid, j `elem` [1, 4, 16], t <= 4]
+        case next 0.02 64 few of
+          Just (_, t) -> assertBool (show t) $ t >= 8
+          Nothing -> assertFailure "nothing to build next"
+        -- Nothing is expected to beat the fastest by nine parts in ten.
+        next 0.9 64 few @?= Nothing
+    , testCase "nothing to build next once the fastest corner is built" $ do
+        let seven = [p | p@(k, _) <- grid, k `elem` [(1, 1), (1, 16), (16, 1), (16, 16), (4, 4), (1, 4), (4, 1)]]
+        next 0.02 16 seven @?= Nothing
     ]
 
 coreTests :: TestTree
@@ -426,6 +491,9 @@ stanzaTests =
     , testCase "the repl is a command line" $
         shown (Config Repl (Threads 8) (Megabytes 32) Source UsualLinker)
           @?= ["cabal repl --repl-options=-j8 --repl-options=\"+RTS -A32m -RTS\""]
+    , testCase "jobs for cabal and other threads for GHC" $
+        shown (Config Build (Split 4 16) (Megabytes 64) Source UsualLinker)
+          @?= ["jobs: 4", "program-options", "  ghc-options: -j16 +RTS -A64m -RTS"]
     , testCase "another linker is an option for GHC, for the build and a rebuild" $ do
         shown (Config Build (Threads 8) (Megabytes 64) Source (Linker "mold"))
           @?= ["jobs: 8", "program-options", "  ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS"]
@@ -502,8 +570,8 @@ noteTests =
           @?= ""
     , testCase "where a rebuild's time goes" $ do
         let at secs = built (Config Rebuild AsGiven AsConfigured Source UsualLinker) secs Nothing
-            split = lines . render $ rebuildSplit "A.B" (at 5.4) (at 9.1) (at 10.9)
-        take 4 split
+            parts = lines . render $ rebuildSplit "A.B" (at 5.4) (at 9.1) (at 10.9)
+        take 4 parts
           @?= [ "A rebuild after an edit to A.B took 10.9 s:"
               , "  5.4 s for cabal and GHC to find what is up to date"
               , "  3.7 s linking"

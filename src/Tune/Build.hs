@@ -5,6 +5,7 @@ module Tune.Build
   , Scenario (..)
   , Code (..)
   , Parallel (..)
+  , split
   , Linker (..)
   , Edit (..)
   , Config (..)
@@ -158,7 +159,17 @@ data Parallel
     -- haddock and the repl, so many threads in haddock or GHCi, with
     -- cabal's jobs left as given.
     Threads Int
+  | -- | So many packages at once, and so many threads in each GHC, where
+    -- the two differ. Of a build or a rebuild only.
+    Split Int Int
   deriving (Eq, Show)
+
+-- | Jobs for cabal and threads for GHC, as 'Threads' where they are the
+-- same.
+split :: Int -> Int -> Parallel
+split jobs threads
+  | jobs == threads = Threads jobs
+  | otherwise = Split jobs threads
 
 -- | What a build is run with.
 data Config = Config
@@ -187,6 +198,10 @@ configLabel (Config scenario parallel area code linker) = case linker of
       (Build, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
       (Rebuild, Semaphore n) -> "-j" ++ show n ++ " --semaphore" ++ with
       (Rebuild, Threads n) -> "-j" ++ show n ++ ", GHC -j" ++ show n ++ with
+      (Build, Split j t) -> "-j" ++ show j ++ ", GHC -j" ++ show t ++ with
+      (Rebuild, Split j t) -> "-j" ++ show j ++ ", GHC -j" ++ show t ++ with
+      (Haddock, Split _ t) -> "haddock -j" ++ show t ++ with
+      (Repl, Split _ t) -> repl ++ " -j" ++ show t ++ with
       (Haddock, Semaphore n) -> "haddock -j" ++ show n ++ with
       (Haddock, Threads n) -> "haddock -j" ++ show n ++ with
       (Repl, AsGiven) -> case (area, code) of
@@ -492,6 +507,7 @@ measure given (Config scenario parallel area code linker) = do
       parallelArgs = case parallel of
         Semaphore n | building -> withoutJobs (setupArgs given) ++ ["-j" ++ show n, "--semaphore"]
         Threads n | building -> withoutJobs (setupArgs given) ++ ["-j" ++ show n]
+        Split j _ | building -> withoutJobs (setupArgs given) ++ ["-j" ++ show j]
         _ | scenario == Repl && code /= Source -> setupArgs given ++ ["--repl-options=-fobject-code"]
         _ -> setupArgs given
       -- Given to GHC last by the script, so that it wins over any other.
@@ -500,6 +516,8 @@ measure given (Config scenario parallel area code linker) = do
         (Rebuild, Threads n) -> "-j" ++ show n
         (Repl, Threads n) -> "-j" ++ show n
         (Repl, Semaphore n) -> "-j" ++ show n
+        (Haddock, _) -> ""
+        (_, Split _ t) -> "-j" ++ show t
         _ -> ""
       -- Given by the script too, to a compiler that makes a component.
       link = case linker of
@@ -510,6 +528,7 @@ measure given (Config scenario parallel area code linker) = do
       haddockJobs = case (scenario, parallel) of
         (Haddock, Threads n) -> "--optghc=-j" ++ show n
         (Haddock, Semaphore n) -> "--optghc=-j" ++ show n
+        (Haddock, Split _ t) -> "--optghc=-j" ++ show t
         _ -> ""
       forGhc = if scenario == Haddock then "" else areaFlag area
       forHaddock = if scenario == Haddock then areaFlag area else ""

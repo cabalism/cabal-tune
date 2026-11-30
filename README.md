@@ -116,7 +116,9 @@ what trying every combination would take dozens to find.
    a machine of eight cores or fewer, half as many too, as the count can be
    of hyperthreads or of cores shared with other virtual machines. The
    cores are those the tool may run on, or fewer where a control group
-   limits its processor time, as a container's limit does.
+   limits its processor time, as a container's limit does. Then jobs and
+   threads that differ: half the jobs with twice the threads, and twice the
+   jobs with the same threads.
 5. Another linker, with the best so far: the first found on the `PATH` of
    mold, lld and gold. If that gains, the same linker with the settings that
    hold less memory, as the linker has nothing to do with memory.
@@ -125,6 +127,20 @@ what trying every combination would take dozens to find.
 7. The build as given again. If it now takes a different time, something else
    was using the machine, and the tool says so.
 8. The closest again: up to three of the settings within 5% of the fastest.
+
+With `--search=fit` steps 2 and 4 give way to a fitted surface. It builds
+seven times with the jobs and GHC's threads each at a quarter, a half or all
+of the cores, fits the log of the time as a quadratic in the logs of the two,
+and builds where that expects the fastest, fitting again after each, until
+nothing more is expected to gain 2% or four such builds are made. It looks no
+lower than half the least number it was fitted to, as the surface isn't to be
+trusted far from its builds. The semaphore is tried once, with every core.
+This takes about five builds more. It owes nothing to the eight that the steps
+start from, so it suits a machine unlike the one those were chosen on. On
+pandoc the surface predicted builds it wasn't fitted to within about 3%, for
+the project's own packages and from an empty store alike. A machine of fewer
+than four cores has no seven different builds to fit to, and is searched by
+steps.
 
 The settings built twice say how much a build varies, as a standard deviation
 in seconds. The two builds as given aren't counted with them unless nothing
@@ -542,7 +558,7 @@ scripts that stand in for the compiler and haddock, which it runs with a
 program in their place that prints its arguments. `smoke` runs the tool on
 two small projects, one of a single package and one of three packages that
 depend on each other, for the build, a rebuild, haddock and the repl. It needs
-cabal and GHC on the `PATH` and takes about seven minutes.
+cabal and GHC on the `PATH` and takes about nine minutes.
 
 ## Limits
 

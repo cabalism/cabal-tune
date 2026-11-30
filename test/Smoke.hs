@@ -39,6 +39,7 @@ main =
   defaultMain . localOption (NumThreads 1) . testGroup "cabal-tune on small projects" $
     [ diagnosis
     , search
+    , searchFit
     , searchArea
     , haddock
     , repl
@@ -85,6 +86,19 @@ search = testCase "a search of the whole configuration" . withProject $ \dir -> 
       assertBool ("no memory figure in: " ++ row) $
         any (`isSuffixOf` row) [" MB", " GB"]
     [] -> assertFailure $ "no row for the build as configured:\n" ++ out
+
+searchFit :: TestTree
+searchFit = testCase "a search by a fitted surface" . withProject $ \dir -> do
+  out <- tune dir ["--search=fit", "-j2"]
+  cores <- usableCores
+  if cores >= 4
+    then do
+      -- Jobs and threads that differ are among the builds fitted to.
+      out `has` ("-j" ++ show (cores `div` 4) ++ ", GHC -j" ++ show cores ++ ", -A64m:")
+      out `has` ("-j" ++ show cores ++ " --semaphore, -A64m:")
+    else out `has` "Too few cores to fit a surface to"
+  assertBool ("neither a recommendation nor a refusal:\n" ++ out) $
+    any (`isInfixOf` out) ["\nUse ", "\nNothing tried was faster"]
 
 searchArea :: TestTree
 searchArea = testCase "a search of the area, written to a file" . withProject $ \dir -> do

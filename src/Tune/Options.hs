@@ -1,6 +1,7 @@
 -- | The tool's own options, and what it takes out of cabal's.
 module Tune.Options
   ( Search (..)
+  , Method (..)
   , Opts (..)
   , usage
   , options
@@ -26,8 +27,18 @@ data Search
     SearchAll
   deriving (Eq, Show)
 
+-- | How a search of the build goes about the jobs and the threads.
+data Method
+  = -- | One setting at a time, from fixed starting points.
+    Steps
+  | -- | A surface fitted to a spread of builds, and then the builds it
+    -- expects to be fastest.
+    Fit
+  deriving (Eq, Show)
+
 data Opts = Opts
   { optSearch :: Search
+  , optMethod :: Method
   , optScenario :: Scenario
   , optRuns :: Maybe Int
   , optSizes :: Maybe [Int]
@@ -62,6 +73,10 @@ usage =
     , "                    by cabal's semaphore or with threads of its own, and"
     , "                    larger allocation areas (GHC's -A setting), and"
     , "                    another linker if one is installed"
+    , "  --search=fit      as --search, but for the jobs and GHC's threads fit a"
+    , "                    surface to seven builds spread over both and build"
+    , "                    where it expects the fastest, in place of starting"
+    , "                    from eight of each. Some five builds more"
     , "  --search-area     try larger allocation areas only, leaving the jobs"
     , "                    and the rest as the arguments have them"
     , "  --max-memory SIZE leave out settings that hold more than this at once,"
@@ -86,7 +101,7 @@ usage =
     ]
 
 options :: [String] -> Either String Opts
-options = go (Opts Diagnose Build Nothing Nothing Nothing Nothing Nothing Nothing Nothing [])
+options = go (Opts Diagnose Steps Build Nothing Nothing Nothing Nothing Nothing Nothing Nothing [])
   where
     go o = \case
       "--haddock" : rest -> go o{optScenario = Haddock} rest
@@ -94,6 +109,8 @@ options = go (Opts Diagnose Build Nothing Nothing Nothing Nothing Nothing Nothin
       "--rebuild" : rest -> go o{optScenario = Rebuild} rest
       "--edit" : m : rest -> go o{optEdit = Just m} rest
       "--search" : rest -> go o{optSearch = SearchAll} rest
+      "--search=steps" : rest -> go o{optSearch = SearchAll, optMethod = Steps} rest
+      "--search=fit" : rest -> go o{optSearch = SearchAll, optMethod = Fit} rest
       "--search-area" : rest -> go o{optSearch = SearchArea} rest
       "--max-memory" : m : rest
         | Just bytes <- size m -> go o{optMemory = Just bytes} rest

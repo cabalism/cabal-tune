@@ -464,6 +464,7 @@ stanza (Config Repl parallel area code _) =
       AsGiven -> []
       Semaphore n -> ["-j" ++ show n]
       Threads n -> ["-j" ++ show n]
+      Split _ t -> ["-j" ++ show t]
     runtime = case area of
       AsConfigured -> []
       Megabytes _ -> ["\"+RTS " ++ areaFlag area ++ " -RTS\""]
@@ -473,6 +474,7 @@ stanza (Config scenario parallel area _ linker) = vcat $ cabal ++ program
     cabal = case parallel of
       Semaphore n | building -> [jobs n, text "semaphore: True"]
       Threads n | building -> [jobs n]
+      Split j _ | building -> [jobs j]
       _ -> []
     jobs n = text "jobs:" <+> text (show n)
     program = case threads ++ link ++ runtime of
@@ -486,6 +488,8 @@ stanza (Config scenario parallel area _ linker) = vcat $ cabal ++ program
       (Haddock, Threads n) -> [text $ "--optghc=-j" ++ show n]
       (Haddock, Semaphore n) -> [text $ "--optghc=-j" ++ show n]
       (_, Threads n) | building -> [text $ "-j" ++ show n]
+      (Haddock, Split _ t) -> [text $ "--optghc=-j" ++ show t]
+      (_, Split _ t) | building -> [text $ "-j" ++ show t]
       _ -> []
     link = case linker of
       Linker name | building -> [text $ "-optl-fuse-ld=" ++ name]
@@ -659,6 +663,7 @@ replSummary root budget (source, sources) (first, firsts) laters =
           threads = \case
             Threads n -> [n]
             Semaphore n -> [n]
+            Split _ t -> [t]
             AsGiven -> []
           bare = [r | r <- rows, configParallel (rowConfig r) == parallel, rowArea r == AsConfigured]
           took = case bare of
