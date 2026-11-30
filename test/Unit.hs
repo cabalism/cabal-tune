@@ -559,6 +559,13 @@ fileTests =
         let told = render $ verdict (Just "9.12.4") Nothing Nothing pandoc' tried'
         told `has'` "  if impl(ghc == 9.12.4)\n    jobs: 8\n    program-options\n      ghc-options: -j8 +RTS -A64m -RTS"
         told `has'` "The condition keeps these to GHC 9.12.4, which they were found for."
+    , testCase "the advice names the file to import as the other way, and what configure does" $ do
+        let printed = render $ verdict Nothing Nothing Nothing pandoc' tried'
+            written = render $ verdict Nothing (Just "cabal.tune.config") Nothing pandoc' tried'
+        printed `has'` "Or run again with --write to have them in a file of their own"
+        printed `has'` "as cabal.project.local~, so put these back after running it."
+        written `has'` "import: cabal.tune.config"
+        written `has'` "as cabal.project.local~, so put the import back after running it."
     , testCase "a condition on the compiler needs cabal 3.8" $ do
         guardVersion "3.16.1.0\n" "9.12.4\n" @?= Just "9.12.4"
         guardVersion "3.8.1.0" "10.0.0.20261109" @?= Just "10.0.0.20261109"

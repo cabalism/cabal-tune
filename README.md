@@ -182,12 +182,18 @@ project. Neither changes the identity of packages in cabal's store. Don't use
 the `GHCRTS` environment variable: it applies to every Haskell program you
 run.
 
-The tool doesn't write to the project's own files. With `--write` it writes a
-file of its own, to be imported with a line in `cabal.project.local`:
+The tool doesn't write to the project's own files. It prints the settings to
+add to `cabal.project.local`, or with `--write` writes a file of its own, to
+be imported with a line there:
 
 ```
 import: cabal.tune.config
 ```
+
+Either way, `cabal configure` writes `cabal.project.local` afresh. It keeps
+the old one as `cabal.project.local~`, but the settings or the import are
+gone from the new one until you put them back. Its `--enable-append` doesn't
+help: it refuses a file that has an import or a condition in it.
 
 The settings are under a condition on the compiler they were found with, in
 the file and as printed, because what suits one compiler can be far from what

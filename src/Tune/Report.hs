@@ -429,12 +429,19 @@ verdict compiler written budget base rows
           , text ""
           , nest 2 $ settings config
           , condition
+          , text ""
+          , text "Or run again with --write to have them in a file of their own, for"
+          , text "cabal.project.local to import."
+          , text ""
+          , overwritten "these"
           ]
       Just file ->
         vcat
           [ text "Wrote" <+> (text file <> text ". To use it, add to cabal.project.local:")
           , text ""
           , nest 2 $ text "import:" <+> text file
+          , text ""
+          , overwritten "the import"
           ]
     otherLinker = case configLinker config of
       Linker name ->
@@ -443,6 +450,12 @@ verdict compiler written budget base rows
           , text "This links executables with" <+> text name <+> text "in place of GHC's usual linker."
           ]
       UsualLinker -> empty
+    -- What cabal configure does to the file the settings go in.
+    overwritten what =
+      vcat
+        [ text "cabal configure writes cabal.project.local afresh and keeps the old one"
+        , text "as cabal.project.local~, so put" <+> text what <+> text "back after running it."
+        ]
     -- The repl's are a command line, with no condition to put them under.
     settings c
       | configScenario c == Repl = stanza c
