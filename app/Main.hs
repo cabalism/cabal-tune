@@ -3,7 +3,6 @@ module Main (main) where
 import Control.Monad (replicateM)
 import Data.List (nub)
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, maybeToList)
-import GHC.Conc (getNumProcessors)
 import System.Directory
   ( doesFileExist
   , getCurrentDirectory
@@ -32,6 +31,7 @@ import Tune.Build
   , measure
   , prepare
   )
+import Tune.Cores (usableCores)
 import Tune.Options (Opts (..), Search (..), options, withoutCompiler, withoutHaddock)
 import Tune.Report
   ( Row (..)
@@ -186,7 +186,7 @@ main = do
 warm :: Scenario -> Setup -> IO ()
 warm scenario setup = case scenario of
   Build -> do
-    cores <- getNumProcessors
+    cores <- usableCores
     putStrLn "Building once first, untimed."
     _ <- measure setup $ Config Build (Threads . max 1 $ min 8 cores) (Megabytes 64) Source UsualLinker
     pure ()
@@ -317,14 +317,15 @@ climb setup runs base = go base False (0 :: Int)
 -- 2. The area, for the winner: half and double, and further out in
 --    whichever direction is still gaining.
 -- 3. The jobs: as many as the machine has cores, if that is more than
---    the winner had.
+--    the winner had, and half as many on a machine of eight cores or
+--    fewer.
 -- 4. Another linker, if one is installed, with the best so far, and if
 --    that gains, with the settings that hold less memory too.
 -- 5. If everything so far holds more memory than allowed, smaller areas
 --    and then fewer jobs until something fits.
 explore :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
 explore setup runs budget base = do
-  cores <- getNumProcessors
+  cores <- usableCores
   let first = max 1 $ min 8 cores
       try = attempt setup runs
       deviation = noise [base]
@@ -359,7 +360,14 @@ explore setup runs budget base = do
         if cores > jobs && fitting && rowConfig settled /= rowConfig base
           then try $ Config Build (mode cores) (rowArea settled) Source UsualLinker
           else pure Nothing
-      let sofar = catMaybes [threads, semaphore, shared] ++ drop 1 areas ++ catMaybes [more]
+      -- On a small machine, half the cores too: the count can be of
+      -- hyperthreads, or of cores shared with other virtual machines.
+      let halved = cores `div` 2
+      fewer <-
+        if cores <= 8 && halved >= 1 && halved /= jobs && fitting && rowConfig settled /= rowConfig base
+          then try $ Config Build (mode halved) (rowArea settled) Source UsualLinker
+          else pure Nothing
+      let sofar = catMaybes [threads, semaphore, shared] ++ drop 1 areas ++ catMaybes [more, fewer]
           leader = choose budget base sofar
       -- Step 4: the first other linker there is, the fastest known first.
       found <- linkers
@@ -401,7 +409,7 @@ explore setup runs budget base = do
 -- is tried.
 exploreRebuild :: Setup -> Int -> Maybe Integer -> Row -> IO [Row]
 exploreRebuild setup runs budget base = do
-  cores <- getNumProcessors
+  cores <- usableCores
   let try = attempt setup runs
       given = rowConfig base
   threads <- try given{configParallel = Threads . max 1 $ min 8 cores, configArea = Megabytes 64}
@@ -425,7 +433,7 @@ exploreRebuild setup runs budget base = do
 --    and then fewer threads until something fits.
 exploreThreads :: Int -> Int -> Setup -> Int -> Maybe Integer -> Row -> IO [Row]
 exploreThreads usual other setup runs budget base = do
-  cores <- getNumProcessors
+  cores <- usableCores
   let first = max 1 $ min usual cores
       try = attempt setup runs
       deviation = noise [base]

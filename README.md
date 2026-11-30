@@ -112,7 +112,11 @@ what trying every combination would take dozens to find.
    threads, so with the same `-j` the semaphore is held to fewer.
 3. The area, for whichever won: 32 and 128 MB, and then 16 or 256 MB if that
    direction is still gaining.
-4. The jobs: as many as the machine has cores, if the winner had fewer.
+4. The jobs: as many as the machine has cores, if the winner had fewer. On
+   a machine of eight cores or fewer, half as many too, as the count can be
+   of hyperthreads or of cores shared with other virtual machines. The
+   cores are those the tool may run on, or fewer where a control group
+   limits its processor time, as a container's limit does.
 5. Another linker, with the best so far: the first found on the `PATH` of
    mold, lld and gold. If that gains, the same linker with the settings that
    hold less memory, as the linker has nothing to do with memory.

@@ -34,6 +34,7 @@ library
   hs-source-dirs:  src
   exposed-modules:
     Tune.Build
+    Tune.Cores
     Tune.Memory
     Tune.Options
     Tune.Report
@@ -90,6 +91,7 @@ test-suite smoke
   build-tool-depends: cabal-tune:cabal-tune
   build-depends:
     , base         >=4.18 && <5
+    , cabal-tune
     , directory
     , filepath
     , process

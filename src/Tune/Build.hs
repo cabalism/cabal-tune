@@ -37,7 +37,6 @@ import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sortOn, stripPrefix, tails)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Traversable (for)
 import GHC.Clock (getMonotonicTime)
-import GHC.Conc (getNumProcessors)
 import System.Directory
   ( createDirectoryIfMissing
   , doesDirectoryExist
@@ -65,6 +64,7 @@ import System.Process
   , waitForProcess
   , withCreateProcess
   )
+import Tune.Cores (usableCores)
 import Tune.Memory (pageSize, withPeak)
 import Tune.Stats (Stats, readStatsDir)
 
@@ -359,7 +359,7 @@ prepare scenario setup = do
           Rebuild -> do
             dependencies out
             putStrLn "Building once first, untimed."
-            cores <- getNumProcessors
+            cores <- usableCores
             let quick = Config Build (Threads . max 1 $ min 8 cores) (Megabytes 64) Source UsualLinker
             built <- measure setup quick
             case built of

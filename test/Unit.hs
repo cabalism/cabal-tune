@@ -34,6 +34,7 @@ import Tune.Build
   , semaphoreRefused
   , withoutJobs
   )
+import Tune.Cores (ancestors, ownGroup, quota, quotaV1)
 import Tune.Memory (residentPages)
 import Tune.Options
   ( Opts (..)
@@ -72,6 +73,7 @@ main =
     , labelTests
     , planTests
     , statsTests
+    , coreTests
     , memoryTests
     , chooseTests
     , stanzaTests
@@ -225,6 +227,29 @@ statsTests =
     , testCase "the share of time collecting garbage" $ do
         gcShare (Stats 3 1 0 0 1) @?= 0.25
         gcShare mempty @?= 0
+    ]
+
+coreTests :: TestTree
+coreTests =
+  testGroup
+    "the cores a build can use"
+    [ testCase "a limit on processor time, in cores, rounded up" $ do
+        quota "200000 100000\n" @?= Just 2
+        quota "150000 100000\n" @?= Just 2
+        quota "50000 100000\n" @?= Just 1
+    , testCase "no limit" $ do
+        quota "max 100000\n" @?= Nothing
+        quota "" @?= Nothing
+    , testCase "the first version's two files" $ do
+        quotaV1 (Just "400000\n") (Just "100000\n") @?= Just 4
+        quotaV1 (Just "-1\n") (Just "100000\n") @?= Nothing
+        quotaV1 Nothing Nothing @?= Nothing
+    , testCase "the group a process is in" $ do
+        ownGroup "0::/user.slice/a.scope\n" @?= Just "/user.slice/a.scope"
+        ownGroup "0::/\n" @?= Just "/"
+        ownGroup "12:cpu,cpuacct:/docker/abc\n" @?= Nothing
+    , testCase "a group and those it is within" $
+        ancestors "/user.slice/a.scope" @?= ["/user.slice/a.scope", "/user.slice", "/"]
     ]
 
 memoryTests :: TestTree

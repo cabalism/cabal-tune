@@ -12,7 +12,6 @@ module Main (main) where
 
 import Control.Monad (when)
 import Data.List (intercalate, isInfixOf, isPrefixOf, isSuffixOf)
-import GHC.Conc (getNumProcessors)
 import System.Directory
   ( createDirectory
   , createDirectoryIfMissing
@@ -29,6 +28,7 @@ import System.Process
   , readProcess
   )
 import Test.Tasty (TestTree, defaultMain, localOption, testGroup)
+import Tune.Cores (usableCores)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 import Test.Tasty.Runners (NumThreads (..))
 
@@ -62,14 +62,15 @@ diagnosis = testCase "a diagnosis of the build" . withProject $ \dir -> do
 search :: TestTree
 search = testCase "a search of the whole configuration" . withProject $ \dir -> do
   out <- tune dir ["--search", "-j2"]
-  cores <- getNumProcessors
+  cores <- usableCores
   -- The build as configured is timed first and last, with the rest
   -- between, so every build after the first has worked.
   length (filter ("as configured:" `isPrefixOf`) $ lines out) @?= 2
   -- The first setting tried has eight jobs, or as many as there are cores.
   let first = min 8 cores
   out `has` ("-j" ++ show first ++ ", GHC -j" ++ show first ++ ", -A64m:")
-  when (cores > 1) $
+  -- With eight cores or fewer, half of them are tried too.
+  when (cores > 3) $
     assertBool ("no setting should have one job on " ++ show cores ++ " cores:\n" ++ out)
       . not
       $ "-j1," `isInfixOf` out
@@ -129,7 +130,7 @@ rebuild = testCase "where the time of a rebuild goes" . withProject $ \dir -> do
 rebuildSearch :: TestTree
 rebuildSearch = testCase "a search of the rebuild" . withProject $ \dir -> do
   out <- tune dir ["--rebuild", "--search", "-j2"]
-  cores <- getNumProcessors
+  cores <- usableCores
   let first = min 8 cores
   out `has` ("-j" ++ show first ++ ", GHC -j" ++ show first ++ ", -A64m:")
   assertBool ("neither a recommendation nor a refusal:\n" ++ out) $
