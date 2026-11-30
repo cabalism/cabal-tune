@@ -66,7 +66,7 @@ search = testCase "a search of the whole configuration" . withProject $ \dir -> 
   cores <- usableCores
   -- The build as configured is timed first and last, with the rest
   -- between, so every build after the first has worked.
-  length (filter ("as configured:" `isPrefixOf`) $ lines out) @?= 2
+  baselines out
   -- The first setting tried has eight jobs, or as many as there are cores.
   let first = min 8 cores
   out `has` ("-j" ++ show first ++ ", GHC -j" ++ show first ++ ", -A64m:")
@@ -86,6 +86,13 @@ search = testCase "a search of the whole configuration" . withProject $ \dir -> 
       assertBool ("no memory figure in: " ++ row) $
         any (`isSuffixOf` row) [" MB", " GB"]
     [] -> assertFailure $ "no row for the build as configured:\n" ++ out
+
+-- | A search times the build as configured twice, and once more for each
+-- time it finds the fastest setting too close to it to call.
+baselines :: String -> IO ()
+baselines out = count "as configured:" @?= 2 + count "Too close to the build as configured"
+  where
+    count prefix = length . filter (prefix `isPrefixOf`) $ lines out
 
 searchFit :: TestTree
 searchFit = testCase "a search by a fitted surface" . withProject $ \dir -> do
@@ -188,7 +195,7 @@ severalDiagnosis = testCase "several packages: a diagnosis of the build" . withP
 severalSearch :: TestTree
 severalSearch = testCase "several packages: a search of the whole configuration" . withProjects $ \dir -> do
   out <- tune dir ["--search", "--write", "-j2", "all"]
-  length (filter ("as configured:" `isPrefixOf`) $ lines out) @?= 2
+  baselines out
   out `has` "--semaphore, -A64m:"
   out `has` "most at once"
   -- The file goes beside the project file, not into a package.
