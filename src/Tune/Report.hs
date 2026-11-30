@@ -26,6 +26,7 @@ module Tune.Report
   , replSummary
   ) where
 
+import Data.Char (isSpace)
 import Data.List (sortOn, transpose)
 import Data.Maybe (fromMaybe, listToMaybe)
 import Numeric (showFFloat)
@@ -573,8 +574,9 @@ notes (Row config runs)
       ]
     serial =
       [ "Note: GHC compiled one module at a time. cabal's -jN builds packages"
-      , "side by side but doesn't make GHC compile in parallel. For that, add"
-      , "--semaphore, or -jN to ghc-options."
+      , "side by side but doesn't make GHC compile in parallel. For that, give"
+      , "GHC threads of its own with -jN in ghc-options, or add --semaphore,"
+      , "which needs cabal 3.12 and GHC 9.8 or later."
       ]
 
 -- | A warning when the settings a search tried with the semaphore built
@@ -652,11 +654,22 @@ replSummary root budget (source, sources) (first, firsts) laters =
           , text "of several targets. It can't set the area" <> took <> text ":"
           , text ""
           , nest 2 . vcat . map text $ commands
-          , text "Or keep one such file beside the project and name it at each start:"
-          , text ""
-          , nest 2 . text $ "cabal repl --repl-options=-ghci-script=" ++ root ++ "/.ghci"
+          , beside
           ]
         where
+          -- cabal splits repl-options at spaces, with no way to quote one.
+          beside
+            | any isSpace root =
+                vcat
+                  [ text "One such file beside the project can't be named at each start: the"
+                  , text "project's path has a space in it, which --repl-options can't carry."
+                  ]
+            | otherwise =
+                vcat
+                  [ text "Or keep one such file beside the project and name it at each start:"
+                  , text ""
+                  , nest 2 . text $ "cabal repl --repl-options=-ghci-script=" ++ root ++ "/.ghci"
+                  ]
           commands =
             [":set -fobject-code" | configCode (rowConfig best) /= Source]
               ++ [":set -j" ++ show n | n <- threads parallel]

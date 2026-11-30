@@ -345,7 +345,9 @@ lines for the file.
 A single file beside the project can serve every package if it is named when
 the repl is started, with `-ghci-script` and the file's full path, since
 GHCi may start in another directory. That is an option to type again, but
-one that doesn't change when the settings do.
+one that doesn't change when the settings do. It can't be done where the
+project's path has a space in it: cabal splits `--repl-options` at spaces
+and has no way to quote one.
 
 ## Rebuild
 
@@ -452,9 +454,12 @@ This links executables with mold in place of GHC's usual linker.
 - A second search of the same build can choose other jobs and threads for
   the same time. They are that close.
 
-On the cabal repository with GHC 10.0, an earlier version of the tool, which
-tried no linkers and kept jobs and threads the same, went from 70.1 s as
-configured to 29.2 s with `-j8`, GHC `-j8` and `-A32m`.
+On the cabal repository, the library of `cabal-install` with GHC 10.0 and
+cabal from master, the same search went from 71.9 s as configured to 29.0 s
+with `-j8`, GHC `-j8` and `-A128m`, holding 2.8 GB, and offered `-A32m` as the
+lighter choice, 30.2 s holding 1.4 GB. mold made no difference there, 28.8 s
+against 28.9 s: the target is a library, with nothing to link. Both ways with
+the semaphore took 34 s.
 
 The area alone, with `--search-area`, for two ways of running that build of
 the cabal repository, `-O0`:

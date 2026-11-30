@@ -63,6 +63,7 @@ import Tune.Report
   , marked
   , notes
   , rebuildSplit
+  , replSummary
   , stanza
   , table
   , verdict
@@ -568,6 +569,16 @@ noteTests =
     , testCase "nothing to say of haddock" $
         render (notes $ Row (Config Haddock AsGiven AsConfigured Source UsualLinker) [Run 1 mempty Nothing [OneAtATime] False])
           @?= ""
+    , testCase "the repl's file of commands is named by its path, unless that has a space" $ do
+        let at config secs = built config secs Nothing
+            source = at (Config Repl AsGiven AsConfigured Source UsualLinker) 5
+            fast = at (Config Repl (Threads 8) AsConfigured Source UsualLinker) 2
+            said root = render $ replSummary root Nothing (source, [fast]) (source, [fast]) []
+        said "/home/me/project" `has` "--repl-options=-ghci-script=/home/me/project/.ghci"
+        said "/home/me/my project" `has` "has a space in it"
+        assertBool "no option with a space in it" . not $ "-ghci-script=" `isInfixOf` said "/home/me/my project"
+    , testCase "the note on one module at a time is right for one who gave --semaphore" $
+        said [OneAtATime] False `has` "which needs cabal 3.12 and GHC 9.8 or later"
     , testCase "where a rebuild's time goes" $ do
         let at secs = built (Config Rebuild AsGiven AsConfigured Source UsualLinker) secs Nothing
             parts = lines . render $ rebuildSplit "A.B" (at 5.4) (at 9.1) (at 10.9)
