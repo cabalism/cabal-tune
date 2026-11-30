@@ -189,6 +189,23 @@ file of its own, to be imported with a line in `cabal.project.local`:
 import: cabal.tune.config
 ```
 
+The settings are under a condition on the compiler they were found with, in
+the file and as printed, because what suits one compiler can be far from what
+suits another:
+
+```
+-- cabal-tune: build ghc-9.12.4
+if impl(ghc == 9.12.4)
+  jobs: 8
+  program-options
+    ghc-options: -j8 +RTS -A32m -RTS
+```
+
+The file keeps a part for each compiler searched with, so a search with
+another adds to it, and a build with a compiler that hasn't been searched
+gets no settings from it. cabal has conditions in project files from 3.8;
+with an older cabal the settings are printed without one.
+
 The settings are for one machine, so keep the file out of version control and
 the import out of `cabal.project`, where a missing file is an error for
 everyone else. Imports need cabal 3.8 or later.
@@ -234,17 +251,19 @@ smaller areas and fewer threads when nothing fits. cabal's own `-j` is left
 as you gave it. `--search-area` tries areas only.
 
 With `--write` the settings for the build and for haddock go in the same
-file, each under a line that names it, and a search of one leaves the other's
-as they were:
+file, each under a line that names it and its compiler, and a search of one
+leaves the other's as they were:
 
 ```
--- cabal-tune: build
-jobs: 8
-program-options
-  ghc-options: -j8 +RTS -A32m -RTS
--- cabal-tune: haddock
-program-options
-  haddock-options: --optghc=-j4 +RTS -A32m -RTS
+-- cabal-tune: build ghc-10.0.0.20261109
+if impl(ghc == 10.0.0.20261109)
+  jobs: 8
+  program-options
+    ghc-options: -j8 +RTS -A32m -RTS
+-- cabal-tune: haddock ghc-10.0.0.20261109
+if impl(ghc == 10.0.0.20261109)
+  program-options
+    haddock-options: --optghc=-j4 +RTS -A32m -RTS
 ```
 
 A change to `haddock-options` takes effect at once, unlike one to
@@ -438,9 +457,12 @@ Use -j16, GHC -j8, -A64m, mold:
   The most memory held at once goes from 1.4 GB to 2.2 GB.
 
 To use it for this project on this machine, add to cabal.project.local:
-  jobs: 16
-  program-options
-    ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS
+  if impl(ghc == 9.12.4)
+    jobs: 16
+    program-options
+      ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS
+
+The condition keeps these to GHC 9.12.4, which they were found for.
 
 This links executables with mold in place of GHC's usual linker.
 ```

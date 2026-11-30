@@ -16,6 +16,8 @@ module Tune.Build
   , areaLabel
   , areaFlag
   , findCompiler
+  , compilerGuard
+  , guardVersion
   , findHaddock
   , prepare
   , measure
@@ -336,6 +338,28 @@ findCompiler cabal work args = \case
         ++ ", but I can't find it: not from cabal path, nor as ghc-"
         ++ version
         ++ " or ghc on the PATH; say where it is with --with-ghc"
+
+-- | The version of the compiler, to put settings under a condition on,
+-- if this cabal is one that takes conditions in a project file.
+compilerGuard :: FilePath -> FilePath -> IO (Maybe String)
+compilerGuard cabal ghc = do
+  (_, theirs, _) <- readProcessWithExitCode cabal ["--numeric-version"] ""
+  (_, ours, _) <- readProcessWithExitCode ghc ["--numeric-version"] ""
+  pure $ guardVersion theirs ours
+
+-- | The compiler's version, given what cabal and the compiler each say
+-- theirs is, if cabal's is 3.8 or later, the first with conditions in
+-- project files.
+guardVersion :: String -> String -> Maybe String
+guardVersion cabal ghc = case (traverse readNumber . take 2 . splitDots $ strip cabal, strip ghc) of
+  (Just version, compiler@(_ : _)) | version >= [3, 8] -> Just compiler
+  _ -> Nothing
+  where
+    strip = filter (not . isSpace)
+    readNumber part = if not (null part) && all isDigit part then Just (read part :: Int) else Nothing
+    splitDots v = case break (== '.') v of
+      (a, _ : rest) -> a : splitDots rest
+      (a, []) -> [a]
 
 -- | The value of the @compiler-id@ field of a @plan.json@.
 compilerId :: String -> Maybe String

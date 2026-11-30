@@ -53,9 +53,10 @@ solve = fmap back . eliminate
         reduce row = zipWith (\p r -> r - p * lead row / lead pivot) pivot row
     -- From the last equation up, each with the unknowns after its own
     -- already found.
-    back = foldr (\row found -> (last row - sum (zipWith (*) (drop 1 row) found)) / lead row : found) []
-    -- The first of a row.
+    back = foldr (\row found -> (final row - sum (zipWith (*) (drop 1 row) found)) / lead row : found) []
+    -- The first of a row, and its last.
     lead = sum . take 1
+    final = lead . reverse
     maximumOn f = foldr1 $ \a b -> if f a >= f b then a else b
     dropFirst x xs = let (before, after) = break (== x) xs in before ++ drop 1 after
 

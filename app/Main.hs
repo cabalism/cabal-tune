@@ -23,6 +23,7 @@ import Tune.Build
   , Run (..)
   , Scenario (..)
   , Setup (..)
+  , compilerGuard
   , configLabel
   , findCompiler
   , editedModule
@@ -109,6 +110,9 @@ main = do
       -- Haddock and the repl take seconds, where one run tells too little.
       runs = fromMaybe (if scenario == Build then 1 else 2) $ optRuns opts
       asGiven = Config scenario AsGiven AsConfigured Source UsualLinker
+  -- The compiler to put the settings under a condition on, where this
+  -- cabal has conditions in project files, which is from 3.8.
+  compiler <- compilerGuard cabal ghc
   either die pure =<< prepare scenario setup
   case optSearch opts of
     Diagnose | scenario == Rebuild -> do
@@ -143,7 +147,7 @@ main = do
         Just sizes -> traverse (row setup runs . area) sizes
         Nothing -> climb setup runs base [16, 32, 64, 128, 256]
       confirmed <- confirm setup budget base rows
-      report opts root budget base confirmed empty
+      report opts compiler root budget base confirmed empty
     SearchAll -> do
       warm scenario setup
       before <- row setup runs asGiven
@@ -177,7 +181,7 @@ main = do
             ]
         _ -> do
           confirmed <- confirm setup budget base rows
-          report opts root budget base confirmed $ drift before after
+          report opts compiler root budget base confirmed $ drift before after
 
 -- | Build once without timing it, before a search of the build. The first
 -- build of a search was the slower of the two as configured in three
@@ -195,8 +199,8 @@ warm scenario setup = case scenario of
   _ -> pure ()
 
 -- | Say what the search found, and write the settings if asked to.
-report :: Opts -> FilePath -> Maybe Integer -> Row -> [Row] -> Doc -> IO ()
-report opts root budget base rows extra = do
+report :: Opts -> Maybe String -> FilePath -> Maybe Integer -> Row -> [Row] -> Doc -> IO ()
+report opts compiler root budget base rows extra = do
   -- Only when there are settings to recommend. The file goes in the
   -- project's directory, so that the import can name it as it is.
   let chosen = rowConfig $ choose budget base rows
@@ -206,7 +210,7 @@ report opts root budget base rows extra = do
       let path = root </> file
       there <- doesFileExist path
       existing <- if there then Just <$> readFile' path else pure Nothing
-      case configFile existing chosen of
+      case configFile compiler existing chosen of
         Just contents -> writeFile path contents >> pure (Just file)
         Nothing -> do
           putStrLn $
@@ -217,7 +221,7 @@ report opts root budget base rows extra = do
     [ text ""
     , marked (base : rows)
     , text ""
-    , verdict written budget base rows
+    , verdict compiler written budget base rows
     , extra
     , notes base
     , refusals base rows

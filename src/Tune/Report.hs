@@ -21,14 +21,15 @@ module Tune.Report
   , verdict
   , stanza
   , configFile
+  , guarded
   , notes
   , refusals
   , replSummary
   ) where
 
 import Data.Char (isSpace)
-import Data.List (sortOn, transpose)
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.List (isPrefixOf, sortOn, transpose)
+import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import Numeric (showFFloat)
 import Text.PrettyPrint
   ( Doc
@@ -316,18 +317,20 @@ tableWith starred rows = vcat . map (text . trimEnd . unwords) . pad $ header : 
 -- | Which settings to use, and what they cost. The settings are shown, or
 -- if they were written to a file, how to import it.
 verdict
-  :: Maybe FilePath
+  :: Maybe String
+  -- ^ the compiler's version, to put the settings under a condition on
+  -> Maybe FilePath
   -- ^ the file the settings were written to
   -> Maybe Integer
   -- ^ the memory allowed
   -> Row
   -> [Row]
   -> Doc
-verdict written budget base rows
+verdict compiler written budget base rows
   | rowConfig chosen == rowConfig base =
       vcat
         [ text "Nothing tried was faster than the settings as configured by more than"
-        , text (fixed 1 least)
+        , text (fixed (if least < 1 then 2 else 1) least)
             <+> text "s, the difference taken for noise. Leave the settings as they are."
         , overBudget
         ]
@@ -384,7 +387,7 @@ verdict written budget base rows
             , text "slower,"
             , maybe empty saving ((,) <$> peak chosen <*> peak row)
             ]
-        , nest 2 . stanza $ rowConfig row
+        , nest 2 . settings $ rowConfig row
         ]
     saving (most, held) =
       hsep
@@ -424,7 +427,8 @@ verdict written budget base rows
         vcat
           [ text "To use it for this project on this machine, add to cabal.project.local:"
           , text ""
-          , nest 2 $ stanza config
+          , nest 2 $ settings config
+          , condition
           ]
       Just file ->
         vcat
@@ -439,6 +443,17 @@ verdict written budget base rows
           , text "This links executables with" <+> text name <+> text "in place of GHC's usual linker."
           ]
       UsualLinker -> empty
+    -- The repl's are a command line, with no condition to put them under.
+    settings c
+      | configScenario c == Repl = stanza c
+      | otherwise = guarded compiler $ stanza c
+    condition = case compiler of
+      Just version ->
+        vcat
+          [ text ""
+          , text "The condition keeps these to GHC" <+> (text version <> text ", which they were found for.")
+          ]
+      Nothing -> empty
     afterwards = case (configScenario config, configParallel config) of
       (Haddock, _) -> empty
       (Repl, _) -> empty
@@ -499,13 +514,27 @@ stanza (Config scenario parallel area _ linker) = vcat $ cabal ++ program
       AsConfigured -> []
       Megabytes _ -> [text "+RTS", text (areaFlag area), text "-RTS"]
 
+-- | Settings under a condition on the compiler, so that they apply only
+-- with the compiler they were found for: what suits one can be far from
+-- what suits another. As they are where there is no compiler to name,
+-- which is with a cabal older than 3.8, that has no conditions.
+guarded :: Maybe String -> Doc -> Doc
+guarded compiler settings = case compiler of
+  Just version -> text ("if impl(ghc == " ++ version ++ ")") $$ nest 2 settings
+  Nothing -> settings
+
 -- | A file of the settings, for a project file to import. It has a part
--- for the build and a part for haddock, each under a line that names it.
+-- for the build and a part for haddock for each compiler searched with,
+-- each under a line that names it and under a condition on that compiler.
 -- Given what the file holds now, this replaces the part for the
--- configuration's own scenario and keeps the other. Nothing if the file
--- holds something we didn't write.
-configFile :: Maybe String -> Config -> Maybe String
-configFile existing config = case existing of
+-- configuration's own scenario and compiler and keeps the others. Nothing
+-- if the file holds something we didn't write.
+--
+-- A part that names no compiler applies with every compiler, so it gives
+-- way to one that does, and where there is no compiler to name the part
+-- written takes the place of all those of its scenario.
+configFile :: Maybe String -> Maybe String -> Config -> Maybe String
+configFile compiler existing config = case existing of
   Nothing -> Just $ assemble []
   Just old
     | take 1 (lines old) == take 1 heading -> Just . assemble . parts . drop (length heading) . lines $ old
@@ -515,34 +544,37 @@ configFile existing config = case existing of
       [ "-- Written by cabal-tune. Settings for this project on this machine."
       , "-- Import it from cabal.project.local, and leave it out of version control."
       ]
-    mark = \case
-      Build -> "-- cabal-tune: build"
-      Rebuild -> "-- cabal-tune: build"
-      Haddock -> "-- cabal-tune: haddock"
-      Repl -> "-- cabal-tune: repl"
-    scenario = configScenario config
-    -- The lines of each part. Lines before any mark are from a version
-    -- that wrote only the build's settings.
+    prefix = "-- cabal-tune: "
+    word = \case
+      Haddock -> "haddock"
+      _ -> "build"
+    ours = word $ configScenario config
+    mark = prefix ++ ours ++ maybe "" (" ghc-" ++) compiler
+    -- The scenario a line that names a part is of.
+    scenarioOf = take 1 . words . drop (length prefix)
+    isMark = isPrefixOf prefix
+    -- Each part's naming line and its lines. Lines before any such line
+    -- are from a version that wrote only the build's settings.
     parts ls = case break isMark ls of
-      (before, rest) -> [(Build, before) | not (null before)] ++ markedParts rest
+      (before, rest) -> [(prefix ++ "build", before) | not (null before)] ++ markedParts rest
     markedParts = \case
       [] -> []
       m : rest ->
         let (body, more) = break isMark rest
-         in [(which, body) | Just which <- [whose m]] ++ markedParts more
-    isMark l = l `elem` map mark [Build, Haddock]
-    whose m = listToMaybe [which | which <- [Build, Haddock], mark which == m]
+         in (m, body) : markedParts more
+    -- Whether a part gives way to the one being written.
+    replaced m =
+      m == mark
+        || (scenarioOf m == [ours] && (isNothing compiler || m == prefix ++ ours))
     assemble kept =
       unlines $
         heading
           ++ concat
-            [ mark which : body
-            | which <- [Build, Haddock]
-            , Just body <-
-                [ if which == scenario
-                    then Just . lines . render $ stanza config
-                    else lookup which kept
-                ]
+            [ m : body
+            | which <- ["build", "haddock"]
+            , (m, body) <-
+                [part | part@(m', _) <- kept, scenarioOf m' == [which], not (replaced m')]
+                  ++ [(mark, lines . render . guarded compiler $ stanza config) | which == ours]
             ]
 
 -- | Warnings about how the build ran GHC, each a way of asking for a

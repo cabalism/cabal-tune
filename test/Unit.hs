@@ -29,6 +29,7 @@ import Tune.Build
   , compilerId
   , configLabel
   , ghcScript
+  , guardVersion
   , haddockScript
   , largestIn
   , moduleOf
@@ -451,7 +452,7 @@ chooseTests =
     , testCase "what is offered keeps to the limit" $
         fmap rowConfig (lighter (Just $ 1800 * megabyte) pandoc tried) @?= Nothing
     , testCase "the report gives the settings offered" $ do
-        let said = render $ verdict Nothing Nothing pandoc tried
+        let said = render $ verdict Nothing Nothing Nothing pandoc tried
         assertBool said $ "Or, to hold less memory, use -j8, GHC -j8, -A32m:" `isInfixOf` said
         assertBool said $ "34.5 s, 3% slower, holding 1.7 GB at once, 1.2 GB less." `isInfixOf` said
         assertBool said $ "ghc-options: -j8 +RTS -A32m -RTS" `isInfixOf` said
@@ -514,29 +515,70 @@ fileTests =
   testGroup
     "the file of settings"
     [ testCase "a new file has a heading and the part searched" $
-        fmap lines (configFile Nothing (threads 8 32))
+        fmap lines (configFile Nothing Nothing (threads 8 32))
           @?= Just (heading ++ buildPart)
     , testCase "a search of haddock keeps the build's part" $
-        fmap lines (configFile (Just . unlines $ heading ++ buildPart) haddock)
+        fmap lines (configFile Nothing (Just . unlines $ heading ++ buildPart) haddock)
           @?= Just (heading ++ buildPart ++ haddockPart)
     , testCase "a search of the build keeps haddock's part, and comes first" $
-        fmap lines (configFile (Just . unlines $ heading ++ haddockPart) (threads 8 32))
+        fmap lines (configFile Nothing (Just . unlines $ heading ++ haddockPart) (threads 8 32))
           @?= Just (heading ++ buildPart ++ haddockPart)
     , testCase "a part is replaced by a new search of the same" $
-        fmap lines (configFile (Just . unlines $ heading ++ buildPart ++ haddockPart) (threads 4 64))
+        fmap lines (configFile Nothing (Just . unlines $ heading ++ buildPart ++ haddockPart) (threads 4 64))
           @?= Just
             ( heading
                 ++ ["-- cabal-tune: build", "jobs: 4", "program-options", "  ghc-options: -j4 +RTS -A64m -RTS"]
                 ++ haddockPart
             )
     , testCase "a file from before the parts were named is the build's" $
-        fmap lines (configFile (Just . unlines $ heading ++ drop 1 buildPart) haddock)
+        fmap lines (configFile Nothing (Just . unlines $ heading ++ drop 1 buildPart) haddock)
           @?= Just (heading ++ buildPart ++ haddockPart)
+    , testCase "with a compiler, the part is under a condition on it and named for it" $
+        fmap lines (configFile (Just "9.12.4") Nothing (threads 8 32))
+          @?= Just (heading ++ guardedPart)
+    , testCase "each compiler has a part of its own" $
+        fmap lines (configFile (Just "9.10.3") (Just . unlines $ heading ++ guardedPart ++ haddockPart) (threads 4 64))
+          @?= Just
+            ( heading
+                ++ guardedPart
+                ++ [ "-- cabal-tune: build ghc-9.10.3"
+                   , "if impl(ghc == 9.10.3)"
+                   , "  jobs: 4"
+                   , "  program-options"
+                   , "    ghc-options: -j4 +RTS -A64m -RTS"
+                   ]
+                ++ haddockPart
+            )
+    , testCase "a part for every compiler gives way to one for a compiler" $
+        fmap lines (configFile (Just "9.12.4") (Just . unlines $ heading ++ buildPart ++ haddockPart) (threads 8 32))
+          @?= Just (heading ++ guardedPart ++ haddockPart)
+    , testCase "with no compiler to name, the part replaces all of its kind" $
+        fmap lines (configFile Nothing (Just . unlines $ heading ++ guardedPart ++ haddockPart) (threads 8 32))
+          @?= Just (heading ++ buildPart ++ haddockPart)
+    , testCase "the settings printed are under the condition too" $ do
+        let told = render $ verdict (Just "9.12.4") Nothing Nothing pandoc' tried'
+        told `has'` "  if impl(ghc == 9.12.4)\n    jobs: 8\n    program-options\n      ghc-options: -j8 +RTS -A64m -RTS"
+        told `has'` "The condition keeps these to GHC 9.12.4, which they were found for."
+    , testCase "a condition on the compiler needs cabal 3.8" $ do
+        guardVersion "3.16.1.0\n" "9.12.4\n" @?= Just "9.12.4"
+        guardVersion "3.8.1.0" "10.0.0.20261109" @?= Just "10.0.0.20261109"
+        guardVersion "3.6.2.0" "9.2.8" @?= Nothing
+        guardVersion "" "9.12.4" @?= Nothing
     , testCase "a file we didn't write is refused" $
-        configFile (Just "packages: .\n") haddock @?= Nothing
+        configFile Nothing (Just "packages: .\n") haddock @?= Nothing
     ]
   where
     haddock = Config Haddock (Threads 4) (Megabytes 32) Source UsualLinker
+    pandoc' = built asGiven 78 (Just $ 1400 * megabyte)
+    tried' = [built (threads 8 64) 34 (Just $ 2048 * megabyte)]
+    has' text part = assertBool ("expected " ++ show part ++ " in " ++ show text) $ part `isInfixOf` text
+    guardedPart =
+      [ "-- cabal-tune: build ghc-9.12.4"
+      , "if impl(ghc == 9.12.4)"
+      , "  jobs: 8"
+      , "  program-options"
+      , "    ghc-options: -j8 +RTS -A32m -RTS"
+      ]
     heading =
       [ "-- Written by cabal-tune. Settings for this project on this machine."
       , "-- Import it from cabal.project.local, and leave it out of version control."
