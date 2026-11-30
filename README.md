@@ -440,9 +440,15 @@ parallel, and there are three ways to run a build with `-jN`:
 
 - `-jN` alone. cabal builds up to N packages at once, and each GHC compiles
   one module at a time.
-- `-jN --semaphore`. cabal and every GHC share one pool of N jobs.
+- `-jN --semaphore`. cabal and every GHC share one pool of N jobs, so the
+  whole build compiles at most N modules at once.
 - `-jN` with `-jM` in `ghc-options`. Each GHC has M threads of its own,
   whatever cabal and the other GHCs are doing, so up to N times M at once.
+
+So the same N is not the same amount of work at once. `-j8 --semaphore` is
+held to 8 threads, where `-j8` with GHC's `-j8` can run 64. To compare the
+two fairly, give the semaphore as many jobs as the machine has cores, which
+is why the search tries it that way as well.
 
 Don't give both `--semaphore` and `-j` in `ghc-options`. cabal passes GHC the
 semaphore first and the `ghc-options` after, GHC takes the later of the two,
@@ -453,7 +459,8 @@ and 42.1 s with the semaphore alone.
 Two builds, GHC 10.0, 24 cores. The first is the cabal repository as above, a
 chain of a few large packages at `-O0`, the mean of two builds. The second is
 133 packages from Hackage built into an empty store, one to three builds
-each.
+each. In the `--semaphore` rows N is the whole pool; in the rows under them
+it is cabal's jobs and each GHC's threads too.
 
 | Few large packages | `-j8` | `-j24` | `-j8`, `-A64m` | `-j24`, `-A64m` |
 |---|---|---|---|---|
@@ -467,16 +474,41 @@ each.
 | `--semaphore` | 118.6 s | 110.3 s | 101.1 s | 94.3 s |
 | `-jN` in `ghc-options` | 105.6 s | 109.7 s | 79.4 s | 75.3 s |
 
+Pandoc, GHC 9.12.4, cabal 3.16.1.0, the same machine, all with `-A64m`. Its
+own packages are from searches by the tool, and the builds from an empty
+store were run by hand, with the options under `package *`:
+
+| Pandoc | its own packages | from an empty store |
+|---|---|---|
+| `-j8` alone | 78.0 s, with the area as configured | 271 s |
+| `-j8 --semaphore` | 37.7 s | 219 s |
+| `-j24 --semaphore` | 37.3 s | 190 s |
+| `-j8`, GHC `-j8` | 34.2 s | 181 s |
+| `-j16`, GHC `-j8` | 33.7 s | 177 s |
+| `-j4`, GHC `-j16` | 33.6 s | 250 s |
+
 - Either way of compiling in parallel beats `-jN` alone, by a lot.
 - A larger area is worth more than the choice between the two: 6 s of 36 on
   the first build and 16 to 34 s of 106 to 119 on the second.
-- GHC's own threads are as fast as the semaphore or faster. The two tie on
-  the second build at `-j24` with the area as configured, where 24 GHCs with
-  24 threads each make twice as many collections. With `-A64m` GHC's own
-  threads are ahead by about 20 s.
-- The semaphore keeps to N jobs. GHC's own threads don't, and with `-A64m`
-  and 24 threads one GHC process held 2.1 GB. On a machine with fewer cores
-  or less memory than this one the semaphore may be the better choice.
+- GHC's own threads were faster than the semaphore even when the semaphore
+  had every core. With `-A64m`: 29.0 s against 34.0 s for the few large
+  packages, 75 to 79 s against 94 s for the many small ones, and for pandoc
+  34 s against 37 s for its own packages and 177 to 181 s against 190 s from
+  an empty store. I haven't looked into why.
+- At the same N the gap is wider, but that sets 8 threads against as many as
+  64, and says more about the count than about the semaphore.
+- The semaphore's pool is a limit on threads, which GHC's own threads have
+  not. That didn't save memory here: for pandoc's own packages the semaphore
+  with 24 jobs held 2.2 GB at once, as `-j8` with GHC's `-j8` did, though
+  `-j24` with GHC's `-j24` held 3.3 GB. Pinned to four cores, the two tied
+  from an empty store, at 422 s and 423 s. So on a small machine the
+  semaphore may be the better choice, for doing as well with fewer threads.
+- Cabal's jobs and GHC's threads are worth setting apart, and the two kinds
+  of build want them opposite ways. For pandoc's own packages the jobs hardly
+  mattered past 2 and threads gained up to 16. From an empty store the jobs
+  mattered most, up to about 16, and threads gained up to about 8: `-j4` with
+  GHC's `-j16` took 250 s where `-j16` with GHC's `-j8` took 177 s. The
+  search tries both splits, and `--search=fit` looks further.
 
 ### Older cabals and compilers
 
