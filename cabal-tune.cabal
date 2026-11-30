@@ -16,7 +16,9 @@ maintainer:      phil.dejoux@blockscope.com
 copyright:       © 2026 Phil de Joux, © 2026 Block Scope Limited
 category:        Development
 build-type:      Simple
-extra-doc-files: README.md
+extra-doc-files:
+  MEASUREMENTS.md
+  README.md
 tested-with:
   GHC ==9.6.7 || ==9.8.4 || ==9.10.3 || ==9.12.4 || ==9.14.1 || ==10.0.0.20261109
 
