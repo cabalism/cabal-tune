@@ -59,6 +59,7 @@ import Tune.Report
   , noise
   , threshold
   , contenders
+  , undecided
   , deviation
   , frontier
   , marked
@@ -385,6 +386,15 @@ chooseTests =
         -- the one that holds least is chosen.
         rowConfig (choose Nothing (Row asGiven [run 9 (Just gigabyte), run 11 (Just gigabyte)]) [fast, nearly, slower])
           @?= rowConfig slower
+    , testCase "faster, but not by more than the noise allows, is undecided" $ do
+        -- 2.4 s as configured, and a setting built in 1.9 s and 2.2 s.
+        let slow = Row asGiven [run 2.4 Nothing, run 2.4 Nothing]
+            wobbly = Row (threads 8 16) [run 1.9 Nothing, run 2.2 Nothing]
+            steady = Row (threads 8 16) [run 1.9 Nothing, run 1.9 Nothing]
+        fmap rowConfig (undecided Nothing slow [wobbly]) @?= Just (threads 8 16)
+        -- Clearly faster, or not faster at all, is decided.
+        fmap rowConfig (undecided Nothing slow [steady]) @?= Nothing
+        fmap rowConfig (undecided Nothing slow [Row (threads 8 16) [run 2.39 Nothing, run 2.41 Nothing]]) @?= Nothing
     , testCase "the closest built once are built again" $
         contenders Nothing pandoc tried @?= [threads 24 64, threads 8 128, threads 8 64]
     , testCase "not those built twice, over the limit or slower than as configured" $ do

@@ -79,7 +79,7 @@ puts in its own.
   goes on to smaller areas and fewer jobs until something does.
 - `--runs N`: builds per setting. The default is 1, or 2 for the first of
   `--search-area` and throughout with `--rebuild`, `--haddock` and `--repl`,
-  which take seconds.
+  which take seconds, and 3 where the build itself takes under ten seconds.
 - `--sizes A,B,...`: with `--search-area`, the areas to try, in megabytes,
   smallest first. All of them are tried. Without this option the areas are
   16, 32, 64, 128 and 256, stopping once two in a row are no faster than an
@@ -147,6 +147,10 @@ what trying every combination would take dozens to find.
 7. The build as given again. If it now takes a different time, something else
    was using the machine, and the tool says so.
 8. The closest again: up to three of the settings within 5% of the fastest.
+9. If the fastest looks faster than the build as given but not by more than
+   the noise allows, both again, up to three times, until it is one or the
+   other. How long a build must be for one timing to do depends on the
+   machine, so this goes by the timings and not by the clock.
 
 With `--search=fit` steps 2 and 4 give way to a fitted surface. It builds
 seven times with the jobs and GHC's threads each at a quarter, a half or all

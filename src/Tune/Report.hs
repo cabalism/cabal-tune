@@ -12,6 +12,7 @@ module Tune.Report
   , choose
   , lighter
   , contenders
+  , undecided
   , frontier
   , marked
   , fits
@@ -173,6 +174,22 @@ contenders budget base rows =
   where
     fitting = filter (fits budget) rows
     fastest = minimum . map seconds $ fitting
+
+-- | The fastest of the rows, where a search can't yet say whether it is
+-- faster than the build as configured: it took at least 2% less time,
+-- but not by more than the noise allows, so nothing is chosen. More
+-- builds of the two would settle it either way.
+--
+-- This is the test of whether to build again that doesn't depend on the
+-- machine. How long a build must be for one timing of it to do differs
+-- from one machine to the next, with how much its builds vary.
+undecided :: Maybe Integer -> Row -> [Row] -> Maybe Row
+undecided budget base rows = case sortOn seconds $ filter (fits budget) rows of
+  fastest : _
+    | rowConfig (choose budget base rows) == rowConfig base
+    , seconds fastest < 0.98 * seconds base ->
+        Just fastest
+  _ -> Nothing
 
 -- | Whether a row's builds kept within the memory allowed.
 fits :: Maybe Integer -> Row -> Bool

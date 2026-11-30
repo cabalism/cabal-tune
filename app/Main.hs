@@ -2,7 +2,7 @@ module Main (main) where
 
 import Control.Monad (replicateM, when)
 import Data.List (nub)
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, maybeToList)
 import System.Directory
   ( doesFileExist
   , getCurrentDirectory
@@ -55,6 +55,7 @@ import Tune.Report
   , rowArea
   , seconds
   , table
+  , undecided
   , verdict
   )
 
@@ -142,17 +143,20 @@ main = do
     SearchArea -> do
       warm scenario setup
       base <- row setup (fromMaybe 2 $ optRuns opts) asGiven
+      each <- buildsOf opts scenario runs base
       let area megabytes = asGiven{configArea = Megabytes megabytes}
       rows <- case optSizes opts of
-        Just sizes -> traverse (row setup runs . area) sizes
-        Nothing -> climb setup runs base [16, 32, 64, 128, 256]
+        Just sizes -> traverse (row setup each . area) sizes
+        Nothing -> climb setup each base [16, 32, 64, 128, 256]
       confirmed <- confirm setup budget base rows
-      report opts compiler root budget base confirmed empty
+      (base', settled) <- settle setup budget base confirmed
+      report opts compiler root budget base' settled empty
     SearchAll -> do
       warm scenario setup
       before <- row setup runs asGiven
+      each <- buildsOf opts scenario runs before
       rows <- case scenario of
-        Build -> explore (optMethod opts) setup runs budget before
+        Build -> explore (optMethod opts) setup each budget before
         Rebuild -> exploreRebuild setup runs budget before
         Haddock -> exploreThreads 4 8 setup runs budget before
         Repl -> exploreThreads 8 4 setup runs budget before
@@ -181,7 +185,23 @@ main = do
             ]
         _ -> do
           confirmed <- confirm setup budget base rows
-          report opts compiler root budget base confirmed $ drift before after
+          (base', settled) <- settle setup budget base confirmed
+          report opts compiler root budget base' settled $ drift before after
+
+-- | How many times to build with each setting. Three, for a build of
+-- under ten seconds, unless the number was given: such a build varies by
+-- a good part of what the settings can gain it, and costs little to
+-- repeat. Two searches of one 2 s build disagreed over whether anything
+-- was faster, on the strength of one build that took 0.3 s longer.
+--
+-- The ten seconds are from one fast machine, and only save time: 'settle'
+-- is what makes sure of a close call, however long the build.
+buildsOf :: Opts -> Scenario -> Int -> Row -> IO Int
+buildsOf opts scenario runs base
+  | scenario == Build && isNothing (optRuns opts) && seconds base < 10 = do
+      putStrLn "A build this short varies a good deal, so each setting is built three times."
+      pure 3
+  | otherwise = pure runs
 
 -- | Build once without timing it, before a search of the build. The first
 -- build of a search was the slower of the two as configured in three
@@ -241,6 +261,25 @@ confirm setup budget base rows = case contenders budget base rows of
           more <- attempt setup 1 $ rowConfig r
           pure $ maybe r (\m -> r{rowRuns = rowRuns r ++ rowRuns m}) more
       | otherwise = pure r
+
+-- | Where the fastest setting looks faster than the build as configured
+-- but not by more than the noise allows, build both again, three times at
+-- most, until it is one or the other.
+settle :: Setup -> Maybe Integer -> Row -> [Row] -> IO (Row, [Row])
+settle setup budget = go (3 :: Int)
+  where
+    go 0 base rows = pure (base, rows)
+    go n base rows = case undecided budget base rows of
+      Nothing -> pure (base, rows)
+      Just fastest -> do
+        putStrLn "Too close to the build as configured to call, so both again."
+        more <- attempt setup 1 $ rowConfig fastest
+        again <- attempt setup 1 $ rowConfig base
+        let add extra r = maybe r (\m -> r{rowRuns = rowRuns r ++ rowRuns m}) extra
+            rows' = [if rowConfig r == rowConfig fastest then add more r else r | r <- rows]
+        case (more, again) of
+          (Nothing, Nothing) -> pure (base, rows)
+          _ -> go (n - 1) (add again base) rows'
 
 -- | A warning when the first build took much longer or shorter the second
 -- time than the first.
