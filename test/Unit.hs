@@ -663,9 +663,12 @@ noteTests =
         assertBool "refused" . not . semaphoreUsed $ ran [OneAtATime] True
         assertBool "none took jobs from it" . not . semaphoreUsed $ ran [OwnThreads] False
         assertBool "overridden" . not . semaphoreUsed $ ran [FromSemaphore, SemaphoreOverridden] False
-    , testCase "a compiler without the semaphore counts as refusing it" $
-        assertBool "9.6" . semaphoreRefused $
-          "Warning: -jsem is not supported by the selected compiler, falling back to\nnormal parallelism control."
+    , testCase "a compiler without the semaphore isn't one that refused it" $ do
+        -- What cabal says of GHC before 9.8. The note for it is the one on
+        -- compiling one module at a time, not the one on protocol versions.
+        let said = "Warning: -jsem is not supported by the selected compiler, falling back to\nnormal parallelism control."
+        assertBool "not a refusal" . not $ semaphoreRefused said
+        assertBool "nor a use" . not . semaphoreUsed $ Run 1 mempty Nothing [OneAtATime] (semaphoreRefused said)
     , testCase "what a failed build says went wrong, past its warnings" $ do
         failureOf
           ( unlines

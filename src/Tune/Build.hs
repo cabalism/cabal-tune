@@ -658,15 +658,13 @@ semaphoreRefused :: String -> Bool
 semaphoreRefused said =
   any
     (`isInfixOf` said)
-    [ "Semaphore version mismatch"
-    , "protocol version mismatch"
-    , "-jsem is not supported by the selected compiler"
-    ]
+    ["Semaphore version mismatch", "protocol version mismatch"]
 
 -- | Whether the build's compilers took their jobs from cabal's semaphore:
 -- some did, none had a later @-j@ take its place, and neither cabal nor
 -- GHC refused it. Where they didn't, a build asked to use the semaphore
--- ran as something else.
+-- ran as something else. A GHC from before 9.8 has no semaphore and is
+-- never handed one, so none of its compilers take jobs from it.
 semaphoreUsed :: Run -> Bool
 semaphoreUsed run =
   FromSemaphore `elem` runJobs run

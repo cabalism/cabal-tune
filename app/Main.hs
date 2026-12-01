@@ -345,9 +345,9 @@ attempt setup runs config = do
         . filter (`notElem` ["", "the build failed:"])
         . lines
     unused rs
-      | any runSemaphoreRefused rs = "cabal and this GHC can't share a semaphore"
+      | any runSemaphoreRefused rs = "cabal and this GHC speak different versions of the semaphore protocol"
       | any ((SemaphoreOverridden `elem`) . runJobs) rs = "-j in the project's ghc-options took the semaphore's place"
-      | otherwise = "no GHC took its jobs from the semaphore"
+      | otherwise = "no GHC took its jobs from the semaphore, which GHC has from 9.8"
 
 -- | Where the reasons builds failed during a search are kept.
 failuresFile :: Setup -> FilePath
