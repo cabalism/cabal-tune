@@ -446,16 +446,15 @@ verdict everything compiler written budget base rows
               ]
       Nothing ->
         vcat
-          [ text "To use it for this project on this machine, add to cabal.project.local:"
+          [ text $
+              if everything
+                then "To use it for a build of this project from an empty store, on this machine:"
+                else "To use it for this project on this machine, add to cabal.project.local:"
           , text ""
           , nest 2 $ settings config
           , condition
           , reach
-          , text ""
-          , text "Or run again with --write to have them in a file of their own, for"
-          , text "cabal.project.local to import."
-          , text ""
-          , overwritten "these"
+          , if everything then empty else elsewhere
           ]
       Just file ->
         vcat
@@ -472,6 +471,15 @@ verdict everything compiler written budget base rows
           , text "This links executables with" <+> text name <+> text "in place of GHC's usual linker."
           ]
       UsualLinker -> empty
+    -- The other way to keep the settings, and what can lose them.
+    elsewhere =
+      vcat
+        [ text ""
+        , text "Or run again with --write to have them in a file of their own, for"
+        , text "cabal.project.local to import."
+        , text ""
+        , overwritten "these"
+        ]
     -- What cabal configure does to the file the settings go in.
     overwritten what =
       vcat
@@ -486,8 +494,13 @@ verdict everything compiler written budget base rows
       | everything =
           vcat
             [ text ""
-            , text "These are for a build from an empty store. The settings under package *"
-            , text "reach what the project depends on as well as its own packages."
+            , text "WARNING: these are for a build from an empty store, as in CI, and not"
+            , text "for everyday builds. Don't put them beside the settings from a search"
+            , text "without --empty-store. Those go under program-options and these under"
+            , text "package *, which reaches the project's own packages as well as what it"
+            , text "depends on, so with both the project's packages get two lots of"
+            , text "options for GHC and the later wins. Keep these in the project file"
+            , text "that the build in CI uses, or on its command line."
             ]
       | otherwise = empty
     condition = case compiler of

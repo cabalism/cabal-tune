@@ -209,6 +209,14 @@ project's own. Neither `-j` nor the area changes the identity of packages in
 cabal's store, so adding them doesn't have the store built again. A linker,
 if one is recommended, stays under `program-options`.
 
+**Don't mix these with the settings from a search without `--empty-store`.**
+Those go under `program-options` and these under `package *`, which reaches
+the project's own packages as well as what it depends on. With both in one
+project file the project's packages get two lots of options for GHC, and
+the later wins. These are for a build in CI, or for the odd time a store
+starts empty, such as with a new compiler. Keep them in the project file
+that build uses, or on its command line, and out of `cabal.project.local`.
+
 The two kinds of build can want different settings. For pandoc, four jobs
 with sixteen threads each was among the fastest for its own packages and
 among the slowest from an empty store. `--write` is for a search without

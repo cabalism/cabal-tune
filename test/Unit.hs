@@ -588,6 +588,13 @@ fileTests =
         let told = render $ verdict False (Just "9.12.4") Nothing Nothing pandoc' tried'
         told `has'` "  if impl(ghc == 9.12.4)\n    jobs: 8\n    program-options\n      ghc-options: -j8 +RTS -A64m -RTS"
         told `has'` "The condition keeps these to GHC 9.12.4, which they were found for."
+    , testCase "settings from an empty store come with a warning not to mix them" $ do
+        let told = render $ verdict True Nothing Nothing Nothing pandoc' tried'
+        told `has'` "To use it for a build of this project from an empty store, on this machine:"
+        told `has'` "package *"
+        told `has'` "WARNING: these are for a build from an empty store, as in CI"
+        told `has'` "Don't put them beside the settings from a search"
+        assertBool "no word of cabal.project.local" . not $ "cabal.project.local" `isInfixOf` told
     , testCase "the advice names the file to import as the other way, and what configure does" $ do
         let printed = render $ verdict False Nothing Nothing Nothing pandoc' tried'
             written = render $ verdict False Nothing (Just "cabal.tune.config") Nothing pandoc' tried'
