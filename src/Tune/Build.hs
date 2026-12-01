@@ -87,6 +87,10 @@ data Setup = Setup
   -- ^ The module that rebuilds are after an edit to, if one was named.
   , setupEdit :: Edit
   -- ^ What a rebuild is after.
+  , setupStore :: Maybe FilePath
+  -- ^ A store of our own, emptied before every build, where the build
+  -- timed is one from an empty store, with all that the project depends
+  -- on. Otherwise cabal's own store, with those built in it beforehand.
   }
 
 -- | What has changed before a rebuild. Each has all that the one before
@@ -395,7 +399,9 @@ prepare scenario setup = do
         then pure . Left $ out ++ err
         else case scenario of
           Build -> do
-            dependencies out
+            case setupStore setup of
+              Nothing -> dependencies out
+              Just _ -> putStrLn "Building from an empty store each time, with what the project depends on."
             pure $ Right ()
           Rebuild -> do
             dependencies out
@@ -696,7 +702,9 @@ haddockWrapper setup = binDir setup </> "haddock"
 
 cabalArgs :: Scenario -> Setup -> [String] -> [String]
 cabalArgs scenario setup extra =
-  command
+  -- The store is an option of cabal's own, before the command.
+  ["--store-dir=" ++ store | Just store <- [setupStore setup]]
+    ++ command
     ++ ["--builddir=" ++ buildDir setup, "-w", wrapper setup]
     ++ extra
     ++ setupArgs setup
@@ -744,7 +752,10 @@ objectFiles dir = do
 
 -- | Remove the last build and its statistics.
 clean :: Setup -> IO ()
-clean setup = removeDir (buildDir setup) >> cleanStats setup
+clean setup = do
+  removeDir $ buildDir setup
+  mapM_ removeDir $ setupStore setup
+  cleanStats setup
 
 -- | Remove the statistics of the last build or run.
 cleanStats :: Setup -> IO ()

@@ -69,6 +69,7 @@ import Tune.Report
   , rebuildSplit
   , replSummary
   , stanza
+  , stanzaFor
   , table
   , verdict
   )
@@ -112,6 +113,9 @@ optionTests =
         fmap optMethod (options ["--search"]) @?= Right Steps
         fmap optMethod (options ["--search=fit", "all"]) @?= Right Fit
         fmap optSearch (options ["--search=fit", "all"]) @?= Right SearchAll
+    , testCase "a build from an empty store" $ do
+        fmap optStore (options ["--empty-store", "--search", "all"]) @?= Right True
+        fmap optStore (options ["--search", "all"]) @?= Right False
     , testCase "a rebuild, and the module edited" $ do
         let parsed = options ["--rebuild", "--edit", "A.B", "--search", "all"]
         fmap optScenario parsed @?= Right Rebuild
@@ -464,7 +468,7 @@ chooseTests =
     , testCase "what is offered keeps to the limit" $
         fmap rowConfig (lighter (Just $ 1800 * megabyte) pandoc tried) @?= Nothing
     , testCase "the report gives the settings offered" $ do
-        let said = render $ verdict Nothing Nothing Nothing pandoc tried
+        let said = render $ verdict False Nothing Nothing Nothing pandoc tried
         assertBool said $ "Or, to hold less memory, use -j8, GHC -j8, -A32m:" `isInfixOf` said
         assertBool said $ "34.5 s, 3% slower, holding 1.7 GB at once, 1.2 GB less." `isInfixOf` said
         assertBool said $ "ghc-options: -j8 +RTS -A32m -RTS" `isInfixOf` said
@@ -514,6 +518,19 @@ stanzaTests =
         shown (Config Rebuild AsGiven AsConfigured Source (Linker "mold"))
           @?= ["program-options", "  ghc-options: -optl-fuse-ld=mold"]
         shown (Config Haddock (Threads 4) AsConfigured Source (Linker "mold"))
+          @?= ["program-options", "  haddock-options: --optghc=-j4"]
+    , testCase "from an empty store the jobs and the area are for every package" $ do
+        (lines . render . stanzaFor True $ Config Build (Split 16 8) (Megabytes 64) Source (Linker "mold"))
+          @?= [ "jobs: 16"
+              , "package *"
+              , "  ghc-options: -j8 +RTS -A64m -RTS"
+              , "program-options"
+              , "  ghc-options: -optl-fuse-ld=mold"
+              ]
+        (lines . render . stanzaFor True $ Config Build (Semaphore 16) (Megabytes 64) Source UsualLinker)
+          @?= ["jobs: 16", "semaphore: True", "package *", "  ghc-options: +RTS -A64m -RTS"]
+        -- Haddock's are its own either way.
+        (lines . render . stanzaFor True $ Config Haddock (Threads 4) AsConfigured Source UsualLinker)
           @?= ["program-options", "  haddock-options: --optghc=-j4"]
     , testCase "the repl keeping object code" $
         shown (Config Repl (Threads 8) AsConfigured ObjectsFirst UsualLinker)
@@ -568,12 +585,12 @@ fileTests =
         fmap lines (configFile Nothing (Just . unlines $ heading ++ guardedPart ++ haddockPart) (threads 8 32))
           @?= Just (heading ++ buildPart ++ haddockPart)
     , testCase "the settings printed are under the condition too" $ do
-        let told = render $ verdict (Just "9.12.4") Nothing Nothing pandoc' tried'
+        let told = render $ verdict False (Just "9.12.4") Nothing Nothing pandoc' tried'
         told `has'` "  if impl(ghc == 9.12.4)\n    jobs: 8\n    program-options\n      ghc-options: -j8 +RTS -A64m -RTS"
         told `has'` "The condition keeps these to GHC 9.12.4, which they were found for."
     , testCase "the advice names the file to import as the other way, and what configure does" $ do
-        let printed = render $ verdict Nothing Nothing Nothing pandoc' tried'
-            written = render $ verdict Nothing (Just "cabal.tune.config") Nothing pandoc' tried'
+        let printed = render $ verdict False Nothing Nothing Nothing pandoc' tried'
+            written = render $ verdict False Nothing (Just "cabal.tune.config") Nothing pandoc' tried'
         printed `has'` "Or run again with --write to have them in a file of their own"
         printed `has'` "as cabal.project.local~, so put these back after running it."
         written `has'` "import: cabal.tune.config"

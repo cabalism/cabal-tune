@@ -21,6 +21,7 @@ module Tune.Report
   , table
   , verdict
   , stanza
+  , stanzaFor
   , configFile
   , guarded
   , notes
@@ -334,7 +335,10 @@ tableWith starred rows = vcat . map (text . trimEnd . unwords) . pad $ header : 
 -- | Which settings to use, and what they cost. The settings are shown, or
 -- if they were written to a file, how to import it.
 verdict
-  :: Maybe String
+  :: Bool
+  -- ^ whether the builds were from an empty store, so that the settings
+  -- are for every package
+  -> Maybe String
   -- ^ the compiler's version, to put the settings under a condition on
   -> Maybe FilePath
   -- ^ the file the settings were written to
@@ -343,7 +347,7 @@ verdict
   -> Row
   -> [Row]
   -> Doc
-verdict compiler written budget base rows
+verdict everything compiler written budget base rows
   | rowConfig chosen == rowConfig base =
       vcat
         [ text "Nothing tried was faster than the settings as configured by more than"
@@ -446,6 +450,7 @@ verdict compiler written budget base rows
           , text ""
           , nest 2 $ settings config
           , condition
+          , reach
           , text ""
           , text "Or run again with --write to have them in a file of their own, for"
           , text "cabal.project.local to import."
@@ -476,7 +481,15 @@ verdict compiler written budget base rows
     -- The repl's are a command line, with no condition to put them under.
     settings c
       | configScenario c == Repl = stanza c
-      | otherwise = guarded compiler $ stanza c
+      | otherwise = guarded compiler $ stanzaFor everything c
+    reach
+      | everything =
+          vcat
+            [ text ""
+            , text "These are for a build from an empty store. The settings under package *"
+            , text "reach what the project depends on as well as its own packages."
+            ]
+      | otherwise = empty
     condition = case compiler of
       Just version ->
         vcat
@@ -514,7 +527,17 @@ stanza (Config Repl parallel area code _) =
     runtime = case area of
       AsConfigured -> []
       Megabytes _ -> ["\"+RTS " ++ areaFlag area ++ " -RTS\""]
-stanza (Config scenario parallel area _ linker) = vcat $ cabal ++ program
+stanza config = stanzaFor False config
+
+-- | The project settings for a configuration, for the project's own
+-- packages or, where the build is one from an empty store, for every
+-- package. The jobs and the area then go under @package *@, which
+-- reaches what the project depends on and doesn't change the identity of
+-- those packages in the store. The linker stays with the project's own,
+-- as an option cabal might count in that identity.
+stanzaFor :: Bool -> Config -> Doc
+stanzaFor _ config@(Config Repl _ _ _ _) = stanza config
+stanzaFor everything (Config scenario parallel area _ linker) = vcat $ cabal ++ program
   where
     building = scenario `elem` [Build, Rebuild]
     cabal = case parallel of
@@ -523,10 +546,13 @@ stanza (Config scenario parallel area _ linker) = vcat $ cabal ++ program
       Split j _ | building -> [jobs j]
       _ -> []
     jobs n = text "jobs:" <+> text (show n)
-    program = case threads ++ link ++ runtime of
+    program
+      | everything && building =
+          under "package *" (threads ++ runtime) ++ under "program-options" link
+      | otherwise = under "program-options" $ threads ++ link ++ runtime
+    under heading = \case
       [] -> []
-      options ->
-        [text "program-options" $$ nest 2 (text field <+> hsep options)]
+      options -> [text heading $$ nest 2 (text field <+> hsep options)]
     field = case scenario of
       Haddock -> "haddock-options:"
       _ -> "ghc-options:"

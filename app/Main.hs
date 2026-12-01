@@ -107,6 +107,7 @@ main = do
           , setupHaddock = haddock
           , setupWork = work
           , setupArgs = passed
+          , setupStore = if optStore opts then Just (work </> "store") else Nothing
           , setupModule = optEdit opts
           , setupEdit = Edited
           }
@@ -117,6 +118,8 @@ main = do
   -- The compiler to put the settings under a condition on, where this
   -- cabal has conditions in project files, which is from 3.8.
   compiler <- compilerGuard cabal ghc
+  when (optStore opts && scenario /= Build) $
+    die "--empty-store is for the build, not with --rebuild, --haddock or --repl"
   either die pure =<< prepare scenario setup
   -- After the first builds, which make the directory.
   stale <- doesFileExist $ failuresFile setup
@@ -233,7 +236,7 @@ report opts compiler root budget base rows extra = do
   -- project's directory, so that the import can name it as it is.
   let chosen = rowConfig $ choose budget base rows
   written <- case optWrite opts of
-    Just _ | configScenario chosen `elem` [Repl, Rebuild] -> pure Nothing
+    Just _ | configScenario chosen `elem` [Repl, Rebuild] || optStore opts -> pure Nothing
     Just file | chosen /= rowConfig base -> do
       let path = root </> file
       there <- doesFileExist path
@@ -249,7 +252,7 @@ report opts compiler root budget base rows extra = do
     [ text ""
     , marked (base : rows)
     , text ""
-    , verdict compiler written budget base rows
+    , verdict (optStore opts) compiler written budget base rows
     , extra
     , notes base
     , refusals base rows

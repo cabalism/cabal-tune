@@ -69,9 +69,11 @@ To use it for this project on this machine, add to cabal.project.local:
       ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS
 ```
 
-It can do the same for three other things you wait for:
+It can do the same for four other things you wait for: a build from an empty
+store, as in CI, a rebuild after an edit, haddock, and the repl starting.
 
 ```
+$ cabal-tune --empty-store --search -O0 -j8 all
 $ cabal-tune --rebuild --search -O0 -j8 all
 $ cabal-tune --haddock --search -O0 all
 $ cabal-tune --repl --search -O0 your-package
@@ -93,6 +95,10 @@ writes to your project files or your sources.
 - `--search=fit`: the same, but for the jobs and the threads fit a surface to
   seven builds spread over both and build where it expects the fastest, in
   place of starting from eight of each. A few builds more.
+- `--empty-store`: time the build from an empty store, with all that the
+  project depends on, as a build in CI is. Each build then takes much
+  longer. The settings tried reach those packages too, and the ones
+  recommended go under `package *`. See below.
 - `--rebuild`: time `cabal build` after an edit to one module of a project
   that is built, and say where the time goes. With a search, try threads, an
   area and other linkers. See below.
@@ -171,6 +177,34 @@ configured. cabal leaves `-j` and runtime options out of what it compares
 when deciding whether to configure a package again, which is why they don't
 change package identities, and it goes on using the values from last time.
 Run `cabal clean` after adding, changing or removing them.
+
+## A build from an empty store
+
+Without `--empty-store` the tool builds what the project depends on once,
+untimed, into cabal's store, and then times the project's own packages. That
+is the build you wait for at your desk. A build in CI often starts with
+nothing, and most of its time goes on the dependencies.
+
+With `--empty-store` every timed build starts from an empty store of the
+tool's own, in its build directory, so cabal's store is left alone. The
+settings recommended look like this:
+
+```
+if impl(ghc == 9.12.4)
+  jobs: 16
+  package *
+    ghc-options: -j8 +RTS -A64m -RTS
+```
+
+`package *` reaches every package, where `program-options` reaches only the
+project's own. Neither `-j` nor the area changes the identity of packages in
+cabal's store, so adding them doesn't have the store built again. A linker,
+if one is recommended, stays under `program-options`.
+
+The two kinds of build can want different settings. Measured by hand on
+pandoc, its own packages wanted few jobs for cabal and many threads for GHC,
+and a build from an empty store the reverse. `--write` is for a search
+without `--empty-store`; with it the settings are printed.
 
 ## When a parallel build isn't one
 
@@ -261,10 +295,9 @@ nine minutes.
 - It tunes the jobs, GHC's threads, how GHC compiles in parallel, `-A` and
   the linker. Other runtime settings are left as given; of those tried by
   hand, the collector's thread count (`-qn`, `-qg`) only made builds slower.
-- It tunes the build of the project's own packages, with what they depend on
-  already in cabal's store. A build from an empty store, as in CI, isn't
-  searched. By hand it wanted other settings: more jobs for cabal and fewer
-  threads for GHC.
+- A search from an empty store costs about a dozen builds of everything the
+  project depends on, which for pandoc is three to five minutes each. It has
+  been run on one project.
 - The starting points of the search by steps, and the 2% and 5% it goes by,
   come from one machine of 24 cores. `--search=fit` leans on them less, but
   has been run on that machine alone.

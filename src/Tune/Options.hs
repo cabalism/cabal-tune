@@ -47,6 +47,7 @@ data Opts = Opts
   , optWork :: Maybe FilePath
   , optWrite :: Maybe FilePath
   , optEdit :: Maybe String
+  , optStore :: Bool
   , optArgs :: [String]
   }
   deriving (Eq, Show)
@@ -69,6 +70,9 @@ usage =
     , "                    with a search try threads, an area and other linkers"
     , "  --edit MODULE     with --rebuild, the module edited (default the one"
     , "                    with the most object code in the largest component)"
+    , "  --empty-store     time the build from an empty store, with all that the"
+    , "                    project depends on, as a build in CI is. The settings"
+    , "                    tried reach those packages too"
     , "  --search          try other numbers of jobs, GHC compiling in parallel"
     , "                    by cabal's semaphore or with threads of its own, and"
     , "                    larger allocation areas (GHC's -A setting), and"
@@ -101,12 +105,13 @@ usage =
     ]
 
 options :: [String] -> Either String Opts
-options = go (Opts Diagnose Steps Build Nothing Nothing Nothing Nothing Nothing Nothing Nothing [])
+options = go (Opts Diagnose Steps Build Nothing Nothing Nothing Nothing Nothing Nothing Nothing False [])
   where
     go o = \case
       "--haddock" : rest -> go o{optScenario = Haddock} rest
       "--repl" : rest -> go o{optScenario = Repl} rest
       "--rebuild" : rest -> go o{optScenario = Rebuild} rest
+      "--empty-store" : rest -> go o{optStore = True} rest
       "--edit" : m : rest -> go o{optEdit = Just m} rest
       "--search" : rest -> go o{optSearch = SearchAll} rest
       "--search=steps" : rest -> go o{optSearch = SearchAll, optMethod = Steps} rest
