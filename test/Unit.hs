@@ -28,12 +28,14 @@ import Tune.Build
   , Scenario (..)
   , compilerId
   , configLabel
+  , failureOf
   , ghcScript
   , guardVersion
   , haddockScript
   , largestIn
   , moduleOf
   , semaphoreRefused
+  , semaphoreUsed
   , split
   , withoutJobs
   )
@@ -638,6 +640,29 @@ noteTests =
         assertBool "no option with a space in it" . not $ "-ghci-script=" `isInfixOf` said "/home/me/my project"
     , testCase "the note on one module at a time is right for one who gave --semaphore" $
         said [OneAtATime] False `has` "which needs cabal 3.12 and GHC 9.8 or later"
+    , testCase "a build used the semaphore only if its compilers took jobs from it" $ do
+        let ran jobs refused = Run 1 mempty Nothing jobs refused
+        assertBool "used" . semaphoreUsed $ ran [FromSemaphore, FromSemaphore] False
+        assertBool "refused" . not . semaphoreUsed $ ran [OneAtATime] True
+        assertBool "none took jobs from it" . not . semaphoreUsed $ ran [OwnThreads] False
+        assertBool "overridden" . not . semaphoreUsed $ ran [FromSemaphore, SemaphoreOverridden] False
+    , testCase "a compiler without the semaphore counts as refusing it" $
+        assertBool "9.6" . semaphoreRefused $
+          "Warning: -jsem is not supported by the selected compiler, falling back to\nnormal parallelism control."
+    , testCase "what a failed build says went wrong, past its warnings" $ do
+        failureOf
+          ( unlines
+              [ "lib/A.hs:3:1: warning: [GHC-66111] [-Wunused-imports]"
+              , "    The import of ‘B’ is redundant"
+              , "<no location info>: error:"
+              , "    libHSghc-internal.so: withBinaryFile: invalid argument (Bad file descriptor)"
+              , ""
+              , "Error: [Cabal-7125]"
+              ]
+          )
+          @?= "libHSghc-internal.so: withBinaryFile: invalid argument (Bad file descriptor)"
+        failureOf "Resolving dependencies...\nError: [Cabal-7107]\nCould not resolve dependencies:\n" @?= "Error: [Cabal-7107]"
+        failureOf "" @?= "the build failed"
     , testCase "where a rebuild's time goes" $ do
         let at secs = built (Config Rebuild AsGiven AsConfigured Source UsualLinker) secs Nothing
             parts = lines . render $ rebuildSplit "A.B" (at 5.4) (at 9.1) (at 10.9)

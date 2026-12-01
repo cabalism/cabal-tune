@@ -7,12 +7,13 @@ import System.Directory
   ( doesFileExist
   , getCurrentDirectory
   , makeAbsolute
+  , removeFile
   )
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (die)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, readFile', stdout)
-import Text.PrettyPrint (Doc, empty, render, text, vcat)
+import Text.PrettyPrint (Doc, empty, render, text, vcat, ($$))
 import Tune.Build
   ( Area (..)
   , Code (..)
@@ -20,6 +21,7 @@ import Tune.Build
   , Edit (..)
   , Linker (..)
   , Parallel (..)
+  , GhcJobs (..)
   , Run (..)
   , Scenario (..)
   , Setup (..)
@@ -31,6 +33,7 @@ import Tune.Build
   , linkers
   , measure
   , prepare
+  , semaphoreUsed
   , split
   )
 import Tune.Cores (usableCores)
@@ -115,6 +118,9 @@ main = do
   -- cabal has conditions in project files, which is from 3.8.
   compiler <- compilerGuard cabal ghc
   either die pure =<< prepare scenario setup
+  -- After the first builds, which make the directory.
+  stale <- doesFileExist $ failuresFile setup
+  when stale . removeFile $ failuresFile setup
   case optSearch opts of
     Diagnose | scenario == Rebuild -> do
       name <- editedModule setup
@@ -150,7 +156,8 @@ main = do
         Nothing -> climb setup each base [16, 32, 64, 128, 256]
       confirmed <- confirm setup budget base rows
       (base', settled) <- settle setup budget base confirmed
-      report opts compiler root budget base' settled empty
+      failed <- failures setup
+      report opts compiler root budget base' settled failed
     SearchAll -> do
       warm scenario setup
       before <- row setup runs asGiven
@@ -186,7 +193,8 @@ main = do
         _ -> do
           confirmed <- confirm setup budget base rows
           (base', settled) <- settle setup budget base confirmed
-          report opts compiler root budget base' settled $ drift before after
+          failed <- failures setup
+          report opts compiler root budget base' settled $ drift before after $$ failed
 
 -- | How many times to build with each setting. Three, for a build of
 -- under ten seconds, unless the number was given: such a build varies by
@@ -308,14 +316,24 @@ row setup runs config = do
   pure $ Row config results
 
 -- | As 'row', but a build that fails only rules the configuration out: an
--- older cabal or GHC may not have what it asks for.
+-- older cabal or GHC may not have what it asks for. So does a build asked
+-- to use the semaphore whose compilers didn't, which ran as some other
+-- configuration and would be recommended under the wrong name.
 attempt :: Setup -> Int -> Config -> IO (Maybe Row)
 attempt setup runs config = do
   results <- sequence <$> replicateM runs (measure setup config)
   case results of
-    Right rs -> timed config rs >> pure (Just $ Row config rs)
+    Right rs
+      | Semaphore _ <- configParallel config
+      , configScenario config `elem` [Build, Rebuild]
+      , not (all semaphoreUsed rs) -> do
+          putStrLn $ configLabel config ++ ": left out, " ++ unused rs
+          pure Nothing
+      | otherwise -> timed config rs >> pure (Just $ Row config rs)
     Left err -> do
-      putStrLn $ configLabel config ++ ": left out, " ++ firstLine err
+      let said = firstLine err
+      putStrLn $ configLabel config ++ ": left out, " ++ said
+      appendFile (failuresFile setup) $ said ++ "\n"
       pure Nothing
   where
     firstLine =
@@ -323,6 +341,34 @@ attempt setup runs config = do
         . listToMaybe
         . filter (`notElem` ["", "the build failed:"])
         . lines
+    unused rs
+      | any runSemaphoreRefused rs = "cabal and this GHC can't share a semaphore"
+      | any ((SemaphoreOverridden `elem`) . runJobs) rs = "-j in the project's ghc-options took the semaphore's place"
+      | otherwise = "no GHC took its jobs from the semaphore"
+
+-- | Where the reasons builds failed during a search are kept.
+failuresFile :: Setup -> FilePath
+failuresFile setup = setupWork setup </> "failed.txt"
+
+-- | A warning when builds failed during a search. A setting that fails
+-- one build in four isn't one to recommend without saying so, and such
+-- failures come of compiling in parallel, which is what most settings
+-- tried have in common.
+failures :: Setup -> IO Doc
+failures setup = do
+  there <- doesFileExist $ failuresFile setup
+  said <- if there then lines <$> readFile' (failuresFile setup) else pure []
+  pure $ case said of
+    [] -> empty
+    first : _ ->
+      vcat . map text $
+        [ ""
+        , "Note: " ++ show (length said) ++ " of the builds failed and their settings were left out. The"
+        , "first said:"
+        , "  " ++ first
+        , "If that isn't a fault in the project, then builds with settings like"
+        , "those above may fail now and then as well."
+        ]
 
 timed :: Config -> [Run] -> IO ()
 timed config results =

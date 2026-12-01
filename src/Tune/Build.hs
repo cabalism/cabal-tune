@@ -27,6 +27,8 @@ module Tune.Build
     -- * Parts, for testing
   , compilerId
   , semaphoreRefused
+  , semaphoreUsed
+  , failureOf
   , ghcScript
   , moduleOf
   , largestIn
@@ -625,7 +627,7 @@ measure given (Config scenario parallel area code linker) = do
       -- Read it all now: the next build writes the same file.
       said <- readFile' logFile
       if exit /= ExitSuccess
-        then pure . Left . ("the build failed:\n" ++) . unlines . lastN 20 . lines $ said
+        then pure . Left . unlines $ "the build failed:" : failureOf said : lastN 20 (lines said)
         else do
           stats <- readStatsDir $ statsDir setup
           jobs <- readJobs $ jobsFile setup
@@ -650,7 +652,35 @@ semaphoreRefused :: String -> Bool
 semaphoreRefused said =
   any
     (`isInfixOf` said)
-    ["Semaphore version mismatch", "protocol version mismatch"]
+    [ "Semaphore version mismatch"
+    , "protocol version mismatch"
+    , "-jsem is not supported by the selected compiler"
+    ]
+
+-- | Whether the build's compilers took their jobs from cabal's semaphore:
+-- some did, none had a later @-j@ take its place, and neither cabal nor
+-- GHC refused it. Where they didn't, a build asked to use the semaphore
+-- ran as something else.
+semaphoreUsed :: Run -> Bool
+semaphoreUsed run =
+  FromSemaphore `elem` runJobs run
+    && SemaphoreOverridden `notElem` runJobs run
+    && not (runSemaphoreRefused run)
+
+-- | The line of a failed build's output that says what went wrong. GHC
+-- puts its message on the line after one that ends in "error:", and
+-- cabal's own start with "Error:". Warnings come before both in the
+-- output and aren't it.
+failureOf :: String -> String
+failureOf said = case break (isSuffixOf "error:" . trimEnd) ls of
+  (_, _ : message : _) | not (null $ trim message) -> trim message
+  _ -> case filter (isPrefixOf "Error:") ls of
+    line : _ -> line
+    [] -> "the build failed"
+  where
+    ls = lines said
+    trim = dropWhile isSpace . trimEnd
+    trimEnd = reverse . dropWhile isSpace . reverse
 
 lastN :: Int -> [a] -> [a]
 lastN n xs = drop (length xs - n) xs
