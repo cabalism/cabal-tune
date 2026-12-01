@@ -60,9 +60,12 @@ diagnosis = testCase "a diagnosis of the build" . withProject $ \dir -> do
   -- Two jobs and nothing else leaves GHC compiling one module at a time.
   out `has` "Note: GHC compiled one module at a time."
 
+-- The searches build once with each setting. Builds this short would
+-- have three each, which tells whether an answer is steady and not
+-- whether a search runs. The search of the area keeps the three.
 search :: TestTree
 search = testCase "a search of the whole configuration" . withProject $ \dir -> do
-  out <- tune dir ["--search", "-j2"]
+  out <- tune dir ["--search", "--runs", "1", "-j2"]
   cores <- usableCores
   -- The build as configured is timed first and last, with the rest
   -- between, so every build after the first has worked.
@@ -96,7 +99,7 @@ baselines out = count "as configured:" @?= 2 + count "Too close to the build as 
 
 searchFit :: TestTree
 searchFit = testCase "a search by a fitted surface" . withProject $ \dir -> do
-  out <- tune dir ["--search=fit", "-j2"]
+  out <- tune dir ["--search=fit", "--runs", "1", "-j2"]
   cores <- usableCores
   if cores >= 4
     then do
@@ -150,7 +153,7 @@ rebuild = testCase "where the time of a rebuild goes" . withProject $ \dir -> do
 
 rebuildSearch :: TestTree
 rebuildSearch = testCase "a search of the rebuild" . withProject $ \dir -> do
-  out <- tune dir ["--rebuild", "--search", "-j2"]
+  out <- tune dir ["--rebuild", "--search", "--runs", "1", "-j2"]
   cores <- usableCores
   let first = min 8 cores
   out `has` ("-j" ++ show first ++ ", GHC -j" ++ show first ++ ", -A64m:")
@@ -194,7 +197,7 @@ severalDiagnosis = testCase "several packages: a diagnosis of the build" . withP
 
 severalSearch :: TestTree
 severalSearch = testCase "several packages: a search of the whole configuration" . withProjects $ \dir -> do
-  out <- tune dir ["--search", "--write", "-j2", "all"]
+  out <- tune dir ["--search", "--runs", "1", "--write", "-j2", "all"]
   baselines out
   out `has` "--semaphore, -A64m:"
   out `has` "most at once"
