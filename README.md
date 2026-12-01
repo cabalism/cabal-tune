@@ -100,7 +100,7 @@ writes to your project files or your sources.
 - `--search`: try other numbers of jobs and of threads for GHC, GHC compiling
   in parallel by cabal's semaphore or with threads of its own, larger
   allocation areas, and another linker if one is installed.
-- `--search=fit`: the same, but for the jobs and the threads fit a surface to
+- `--search-fit`: the same, but for the jobs and the threads fit a surface to
   seven builds spread over both and build where it expects the fastest, in
   place of starting from eight of each. A few builds more.
 - `--empty-store`: time the build from an empty store, with all that the
@@ -133,8 +133,8 @@ writes to your project files or your sources.
   the same.
 - `--work-dir DIR`: where to build. The default is `dist-newstyle/tune` in the
   project.
-- `--write` or `--write=FILE`: with a search, write the settings to a file in
-  the project's directory, `cabal.tune.config` unless named, and say how to
+- `--write` or `--write-to FILE`: with a search, write the settings to a file
+  in the project's directory, `cabal.tune.config` unless named, and say how to
   import it. Without this option the settings are printed, as those of a
   search of a rebuild or of the repl always are.
 
@@ -285,7 +285,7 @@ settings vary by, and more than 2%. Of the settings it can't tell from the
 fastest, it recommends the one that held the least memory, and it offers a
 lighter choice where one costs little more time.
 
-`--search=fit` goes about steps 2 and 4 another way, fitting a surface to
+`--search-fit` goes about steps 2 and 4 another way, fitting a surface to
 builds spread over jobs and threads. It takes a few builds more and doesn't
 depend on the starting points of the steps, which were chosen on one machine.
 
@@ -323,7 +323,7 @@ nine minutes.
   project depends on. For pandoc that was 52 minutes. It has been run on one
   project.
 - The starting points of the search by steps, and the 2% and 5% it goes by,
-  come from one machine of 24 cores. `--search=fit` leans on them less, but
+  come from one machine of 24 cores. `--search-fit` leans on them less, but
   has been run on that machine alone.
 - Memory is added up from `/proc`, so on Linux only. Elsewhere the search
   runs but `--max-memory` has nothing to go on. It is sampled five times a

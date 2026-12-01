@@ -123,20 +123,21 @@ optionTests =
         assertBool "search and search-area" . isLeft $ options ["--search", "--search-area"]
     , testCase "what is wrong is said without a summary of every option" $ do
         options ["--runs", "many"] @?= Left "option --runs: wants a count, not many\nSee cabal-tune --help."
-        options ["--search=wide"] @?= Left "option --search: wants steps or fit, not wide\nSee cabal-tune --help."
+        options ["--max-memory=lots"] @?= Left "option --max-memory: wants a size such as 8g or 6000m, not lots\nSee cabal-tune --help."
     , testCase "the help names every option and where the rest go" $ do
         let help = either id (const "") $ options ["--help"]
         mapM_
           (\o -> assertBool (o ++ " in the help") $ o `isInfixOf` help)
-          ["--search", "--search-area", "--empty-store", "--rebuild", "--edit", "--haddock", "--repl", "--max-memory", "--runs", "--sizes", "--with-ghc", "--work-dir", "--write"]
+          ["--search", "--search-fit", "--search-area", "--write-to", "--empty-store", "--rebuild", "--edit", "--haddock", "--repl", "--max-memory", "--runs", "--sizes", "--with-ghc", "--work-dir", "--write"]
         assertBool "the rest" $ "passed to cabal build" `isInfixOf` unwords (words help)
     , testCase "no options is a diagnosis of the build" $ do
         fmap optSearch (options []) @?= Right Diagnose
         fmap optScenario (options []) @?= Right Build
     , testCase "the method of a search" $ do
         fmap optMethod (options ["--search"]) @?= Right Steps
-        fmap optMethod (options ["--search=fit", "all"]) @?= Right Fit
-        fmap optSearch (options ["--search=fit", "all"]) @?= Right SearchAll
+        fmap optMethod (options ["--search-fit", "all"]) @?= Right Fit
+        fmap optSearch (options ["--search-fit", "all"]) @?= Right SearchAll
+        assertBool "one or the other" . isLeft $ options ["--search", "--search-fit"]
     , testCase "a build from an empty store" $ do
         fmap optStore (options ["--empty-store", "--search", "all"]) @?= Right True
         fmap optStore (options ["--search", "all"]) @?= Right False
@@ -149,12 +150,15 @@ optionTests =
     , testCase "the scenarios" $ do
         fmap optScenario (options ["--haddock", "all"]) @?= Right Haddock
         fmap optScenario (options ["--repl"]) @?= Right Repl
-    , testCase "--write has a default name and takes another with =" $ do
+    , testCase "--write has a name of its own, and --write-to takes another" $ do
         fmap optWrite (options ["--write", "all"]) @?= Right (Just "cabal.tune.config")
-        fmap optWrite (options ["--write=mine.config"]) @?= Right (Just "mine.config")
+        fmap optWrite (options ["--write-to", "mine.config"]) @?= Right (Just "mine.config")
+        fmap optWrite (options ["--write-to=mine.config", "all"]) @?= Right (Just "mine.config")
         fmap optArgs (options ["--write", "all"]) @?= Right ["all"]
-    , testCase "--write= without a name is refused" $
-        assertLeft $ options ["--write="]
+        fmap optWrite (options ["all"]) @?= Right Nothing
+    , testCase "--write-to without a name, or with --write, is refused" $ do
+        assertLeft $ options ["--write-to="]
+        assertLeft $ options ["--write", "--write-to", "mine.config"]
     , testCase "a count of runs must be positive" $ do
         fmap optRuns (options ["--runs", "3"]) @?= Right (Just 3)
         assertLeft $ options ["--runs", "0"]

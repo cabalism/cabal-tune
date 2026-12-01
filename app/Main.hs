@@ -245,7 +245,7 @@ report opts compiler root budget base rows extra = do
         Just contents -> writeFile path contents >> pure (Just file)
         Nothing -> do
           putStrLn $
-            file ++ " is not a file cabal-tune wrote, so it is left alone. Name another with --write=FILE."
+            file ++ " is not a file cabal-tune wrote, so it is left alone. Name another with --write-to FILE."
           pure Nothing
     _ -> pure Nothing
   putStrLn . render . vcat $

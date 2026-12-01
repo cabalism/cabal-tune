@@ -89,15 +89,9 @@ said failed = case execFailure failed "cabal-tune" of
     )
 
 parse :: [String] -> ParserResult Opts
-parse args = execParserPure (prefs $ columns 80) described $ map whole ours ++ "--" : theirs
+parse args = execParserPure (prefs $ columns 80) described $ ours ++ "--" : theirs
   where
     (ours, theirs) = own args
-    -- Two options can be given without their value. The library has no
-    -- such thing as an optional value, so give them it.
-    whole = \case
-      "--search" -> "--search=steps"
-      "--write" -> "--write=cabal.tune.config"
-      arg -> arg
 
 -- | Our options, from the front of the arguments, and the rest, which
 -- are cabal's: everything from the first argument that isn't an option
@@ -113,13 +107,23 @@ own = \case
   arg : given : rest
     | arg `elem` valued -> let (ours, theirs) = own rest in (arg : given : ours, theirs)
   arg : rest
-    | name arg `elem` alone ++ valued ++ optionally -> let (ours, theirs) = own rest in (arg : ours, theirs)
+    | name arg `elem` alone ++ valued -> let (ours, theirs) = own rest in (arg : ours, theirs)
   rest -> ([], rest)
   where
     name = takeWhile (/= '=')
-    alone = ["--haddock", "--repl", "--rebuild", "--empty-store", "--search-area", "--help", "-h"]
-    valued = ["--max-memory", "--runs", "--sizes", "--with-ghc", "--work-dir", "--edit"]
-    optionally = ["--search", "--write"]
+    alone =
+      [ "--search"
+      , "--search-fit"
+      , "--search-area"
+      , "--haddock"
+      , "--repl"
+      , "--rebuild"
+      , "--empty-store"
+      , "--write"
+      , "--help"
+      , "-h"
+      ]
+    valued = ["--max-memory", "--runs", "--sizes", "--with-ghc", "--work-dir", "--edit", "--write-to"]
 
 described :: ParserInfo Opts
 described =
@@ -177,13 +181,19 @@ parser =
             <> help "Where to build. The default is dist-newstyle/tune"
       )
     <*> optional
-      ( option named $
-          long "write"
-            <> metavar "FILE"
-            <> help
-              "With a search, write the settings to a file to import from \
-              \cabal.project.local, and don't print them. --write alone writes \
-              \cabal.tune.config"
+      ( flag'
+          "cabal.tune.config"
+          ( long "write"
+              <> help
+                "With a search, write the settings to cabal.tune.config, to \
+                \import from cabal.project.local, and don't print them"
+          )
+          <|> option
+            named
+            ( long "write-to"
+                <> metavar "FILE"
+                <> help "As --write, to a file of another name"
+            )
       )
     <*> optional
       ( strOption $
@@ -204,18 +214,23 @@ parser =
   where
     build (search, method) = Opts search method
     searching =
-      option
-        how
+      flag'
+        (SearchAll, Steps)
         ( long "search"
-            <> metavar "steps|fit"
             <> help
               "Try other numbers of jobs, GHC compiling in parallel by cabal's \
               \semaphore or with threads of its own, larger allocation areas \
               \(GHC's -A setting), and another linker if one is installed. \
-              \--search alone goes by steps from eight jobs and threads. \
-              \--search=fit fits a surface to seven builds spread over the \
-              \jobs and the threads and builds where it expects the fastest"
+              \It goes by steps, from eight jobs and threads"
         )
+        <|> flag'
+          (SearchAll, Fit)
+          ( long "search-fit"
+              <> help
+                "As --search, but for the jobs and the threads fit a surface \
+                \to seven builds spread over both and build where it expects \
+                \the fastest. A few builds more"
+          )
         <|> flag'
           (SearchArea, Steps)
           ( long "search-area"
@@ -248,10 +263,6 @@ parser =
                 \try threads, an area and other linkers"
           )
         <|> pure Build
-    how = eitherReader $ \case
-      "steps" -> Right (SearchAll, Steps)
-      "fit" -> Right (SearchAll, Fit)
-      other -> Left $ "wants steps or fit, not " ++ other
     count = eitherReader $ \n -> case readMaybe n of
       Just k | k > 0 -> Right (k :: Int)
       _ -> Left $ "wants a count, not " ++ n

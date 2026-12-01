@@ -156,7 +156,7 @@ what trying every combination would take dozens to find.
    other. How long a build must be for one timing to do depends on the
    machine, so this goes by the timings and not by the clock.
 
-With `--search=fit` steps 2 and 4 give way to a fitted surface. It builds
+With `--search-fit` steps 2 and 4 give way to a fitted surface. It builds
 seven times with the jobs and GHC's threads each at a quarter, a half or all
 of the cores, fits the log of the time as a quadratic in the logs of the two,
 and builds where that expects the fastest, fitting again after each, until
@@ -259,7 +259,7 @@ store were run by hand, with the options under `package *`:
   mattered past 2 and threads gained up to 16. From an empty store the jobs
   mattered most, up to about 16, and threads gained up to about 8: `-j4` with
   GHC's `-j16` took 250 s where `-j16` with GHC's `-j8` took 177 s. The
-  search tries both splits, and `--search=fit` looks further.
+  search tries both splits, and `--search-fit` looks further.
 
 ### Older cabals and compilers
 

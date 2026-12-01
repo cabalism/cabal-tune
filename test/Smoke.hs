@@ -99,7 +99,7 @@ baselines out = count "as configured:" @?= 2 + count "Too close to the build as 
 
 searchFit :: TestTree
 searchFit = testCase "a search by a fitted surface" . withProject $ \dir -> do
-  out <- tune dir ["--search=fit", "--runs", "1", "-j2"]
+  out <- tune dir ["--search-fit", "--runs", "1", "-j2"]
   cores <- usableCores
   if cores >= 4
     then do
