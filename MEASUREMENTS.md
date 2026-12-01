@@ -14,6 +14,7 @@ differences of a second or less as nothing.
 - [The search in detail](#the-search-in-detail)
 - [Jobs, the semaphore and GHC's own threads](#jobs-the-semaphore-and-ghcs-own-threads)
 - [Why GHC's own setting falls short](#why-ghcs-own-setting-falls-short)
+- [From an empty store](#from-an-empty-store)
 - [Haddock](#haddock)
 - [The repl](#the-repl)
 - [Rebuilds](#rebuilds)
@@ -326,6 +327,48 @@ count of what GHC allocates between collections on the builds above agree:
   builds in 30.3 s and `-H0 -H1g -A16m` in 29.0 s, against 34.1 s as
   configured and 27.5 s for `-A64m`. The fixed sizes hold the whole 2 GB or
   1 GB; `-A64m` holds 0.9 GB. So `-A` is still the setting to tune.
+
+## From an empty store
+
+Pandoc again, GHC 9.12.4 and cabal 3.16.1.0, with `--empty-store`: every
+build starts from nothing and compiles all that pandoc depends on.
+
+```
+$ cabal-tune --empty-store --search -O0 -j8 all
+settings                        time (s)      GC (s)   GC share   largest process   most at once
+as configured *                 276.4-284.5   271.3    24%        1.1 GB            3.5 GB
+-j8, GHC -j8, -A64m *           179.9         34.1     4%         1.5 GB            7.0 GB
+-j8 --semaphore, -A64m          214.2         115.8    15%        1.5 GB            4.5 GB
+-j24 --semaphore, -A64m         190.2         145.0    14%        1.7 GB            7.5 GB
+-j8, GHC -j8, -A32m *           181.6         48.6     6%         1.2 GB            5.5 GB
+-j8, GHC -j8, -A128m            180.3         25.1     3%         2.0 GB            10.7 GB
+-j8, GHC -j8, -A16m *           200.1         147.0    17%        1.2 GB            4.2 GB
+-j24, GHC -j24, -A32m *         170.4-173.7   58.1     5%         2.0 GB            17.7 GB
+-j4, GHC -j16, -A32m            241.9         27.9     4%         1.6 GB            4.9 GB
+-j16, GHC -j8, -A32m            185.7         84.1     8%         1.3 GB            7.8 GB
+-j24, GHC -j24, -A32m, mold *   175.7-178.6   65.4     5%         2.0 GB            16.9 GB
+
+Use -j24, GHC -j24, -A32m:
+  172.0 s against 280.5 s as configured, 39% faster.
+  The largest process grows from 1.1 GB to 2.0 GB.
+  The most memory held at once goes from 3.5 GB to 17.7 GB.
+
+Or, to hold less memory, use -j8, GHC -j8, -A64m:
+  179.9 s, 5% slower, holding 7.0 GB at once, 10.8 GB less.
+```
+
+- The gain is 39%, where the same project's own packages gained 61%. More
+  of the work is in many small packages that cabal already builds side by
+  side.
+- Memory is the cost. The fastest settings hold five times what the build
+  as configured does, and the settings 5% behind them hold twice.
+- Few jobs with many threads, the best split for pandoc's own packages, is
+  the worst here that compiles in parallel at all: 241.9 s.
+- The semaphore with every core is 10 s behind eight jobs of eight threads
+  and holds about the same. With eight jobs it holds least of the parallel
+  settings, 4.5 GB, and is 34 s behind.
+- The linker made no difference in a build this long.
+- The search took 52 minutes.
 
 ## Haddock
 

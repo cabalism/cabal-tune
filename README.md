@@ -186,25 +186,33 @@ is the build you wait for at your desk. A build in CI often starts with
 nothing, and most of its time goes on the dependencies.
 
 With `--empty-store` every timed build starts from an empty store of the
-tool's own, in its build directory, so cabal's store is left alone. The
-settings recommended look like this:
+tool's own, in its build directory, so cabal's store is left alone. For
+pandoc on a machine of 24 cores it took 280 s as configured and 172 s with:
 
 ```
 if impl(ghc == 9.12.4)
-  jobs: 16
+  jobs: 24
   package *
-    ghc-options: -j8 +RTS -A64m -RTS
+    ghc-options: -j24 +RTS -A32m -RTS
 ```
+
+That held 17.7 GB at once, where the build as configured held 3.5 GB, and
+the tool also offered settings that took 180 s and held 7 GB. Memory is what
+runs out first in such a build, so give `--max-memory`.
+
+The answer is for the machine the search ran on. To tune a build in CI, run
+the search there, or on a machine held to as many cores and as much memory
+as the runner has.
 
 `package *` reaches every package, where `program-options` reaches only the
 project's own. Neither `-j` nor the area changes the identity of packages in
 cabal's store, so adding them doesn't have the store built again. A linker,
 if one is recommended, stays under `program-options`.
 
-The two kinds of build can want different settings. Measured by hand on
-pandoc, its own packages wanted few jobs for cabal and many threads for GHC,
-and a build from an empty store the reverse. `--write` is for a search
-without `--empty-store`; with it the settings are printed.
+The two kinds of build can want different settings. For pandoc, four jobs
+with sixteen threads each was among the fastest for its own packages and
+among the slowest from an empty store. `--write` is for a search without
+`--empty-store`; with it the settings are printed.
 
 ## When a parallel build isn't one
 
@@ -296,8 +304,8 @@ nine minutes.
   the linker. Other runtime settings are left as given; of those tried by
   hand, the collector's thread count (`-qn`, `-qg`) only made builds slower.
 - A search from an empty store costs about a dozen builds of everything the
-  project depends on, which for pandoc is three to five minutes each. It has
-  been run on one project.
+  project depends on. For pandoc that was 52 minutes. It has been run on one
+  project.
 - The starting points of the search by steps, and the 2% and 5% it goes by,
   come from one machine of 24 cores. `--search=fit` leans on them less, but
   has been run on that machine alone.
