@@ -5,6 +5,7 @@ module Tune.Options
   , Opts (..)
   , usage
   , options
+  , optionsOrExit
   , size
   , withoutCompiler
   , withoutHaddock
@@ -13,7 +14,9 @@ module Tune.Options
 import Data.Char (isDigit, toLower)
 import Data.List (stripPrefix)
 import Data.Maybe (listToMaybe, mapMaybe)
-import Text.PrettyPrint (render, text, vcat)
+import Options.Applicative
+import Options.Applicative.Help (renderHelp)
+import System.Exit (ExitCode (..), die, exitSuccess)
 import Text.Read (readMaybe)
 import Tune.Build (Scenario (..))
 
@@ -52,94 +55,213 @@ data Opts = Opts
   }
   deriving (Eq, Show)
 
+-- | The help.
 usage :: String
-usage =
-  render . vcat . map text $
-    [ "Usage: cabal-tune [OPTION...] [CABAL BUILD ARGUMENT...]"
-    , ""
-    , "Build a project from clean and report how much of the time GHC spent"
-    , "collecting garbage. With --search, repeat the build with other settings"
-    , "and say which to use."
-    , ""
-    , "  --haddock         time cabal haddock in place of cabal build, and"
-    , "                    with a search try threads and areas for haddock"
-    , "  --repl            time cabal repl starting, and with a search try"
-    , "                    threads and areas for GHCi"
-    , "  --rebuild         time cabal build after an edit to one module of a"
-    , "                    project that is built, say where the time goes, and"
-    , "                    with a search try threads, an area and other linkers"
-    , "  --edit MODULE     with --rebuild, the module edited (default the one"
-    , "                    with the most object code in the largest component)"
-    , "  --empty-store     time the build from an empty store, with all that the"
-    , "                    project depends on, as a build in CI is. The settings"
-    , "                    tried reach those packages too"
-    , "  --search          try other numbers of jobs, GHC compiling in parallel"
-    , "                    by cabal's semaphore or with threads of its own, and"
-    , "                    larger allocation areas (GHC's -A setting), and"
-    , "                    another linker if one is installed"
-    , "  --search=fit      as --search, but for the jobs and GHC's threads fit a"
-    , "                    surface to seven builds spread over both and build"
-    , "                    where it expects the fastest, in place of starting"
-    , "                    from eight of each. Some five builds more"
-    , "  --search-area     try larger allocation areas only, leaving the jobs"
-    , "                    and the rest as the arguments have them"
-    , "  --max-memory SIZE leave out settings that hold more than this at once,"
-    , "                    such as 8g or 6000m"
-    , "  --runs N          builds per setting (default 1, or 2 for the first"
-    , "                    of --search-area and with --haddock and --repl)"
-    , "  --sizes A,B,...   with --search-area, the areas to try, in megabytes,"
-    , "                    smallest first, and try all of them (default"
-    , "                    16,32,64,128,256, stopping after a gain when two in"
-    , "                    a row are no faster)"
-    , "  --with-ghc GHC    the compiler, if the one the project builds with"
-    , "                    can't be found"
-    , "  --work-dir DIR    where to build (default dist-newstyle/tune)"
-    , "  --write[=FILE]    with a search, write the settings to a file to"
-    , "                    import from cabal.project.local (default"
-    , "                    cabal.tune.config) and don't print them"
-    , ""
-    , "Everything from the first argument that isn't one of these options is"
-    , "passed to cabal build, so give the targets and the options you build"
-    , "with, such as -O0 -j8 --ghc-options=-j8. The default target is all."
-    , "--search sets the jobs itself and compares with the build as given."
-    ]
+usage = either id (const "") $ options ["--help"]
 
+-- | The options, or what to say in place of running: the help, or what
+-- was wrong.
 options :: [String] -> Either String Opts
-options = go (Opts Diagnose Steps Build Nothing Nothing Nothing Nothing Nothing Nothing Nothing False [])
+options args = case parse args of
+  Success opts -> Right opts
+  Failure failed -> Left . fst $ said failed
+  CompletionInvoked _ -> Left "completion isn't offered"
+
+-- | The options from the command line. Prints the help and stops, or says
+-- what was wrong and fails.
+optionsOrExit :: [String] -> IO Opts
+optionsOrExit args = case parse args of
+  Success opts -> pure opts
+  Failure failed -> case said failed of
+    (text, ExitSuccess) -> putStrLn text >> exitSuccess
+    (text, _) -> die text
+  CompletionInvoked _ -> die "completion isn't offered"
+
+-- | What a failure to parse has to say, and whether it is one: asking for
+-- the help isn't. Of a real one, only what was wrong, without the summary
+-- of every option that the library adds, which buries it.
+said :: ParserFailure ParserHelp -> (String, ExitCode)
+said failed = case execFailure failed "cabal-tune" of
+  (help', ExitSuccess, columns') -> (renderHelp columns' help', ExitSuccess)
+  (help', code, columns') ->
+    ( renderHelp columns' mempty{helpError = helpError help'} ++ "\nSee cabal-tune --help."
+    , code
+    )
+
+parse :: [String] -> ParserResult Opts
+parse args = execParserPure (prefs $ columns 80) described $ map whole ours ++ "--" : theirs
   where
-    go o = \case
-      "--haddock" : rest -> go o{optScenario = Haddock} rest
-      "--repl" : rest -> go o{optScenario = Repl} rest
-      "--rebuild" : rest -> go o{optScenario = Rebuild} rest
-      "--empty-store" : rest -> go o{optStore = True} rest
-      "--edit" : m : rest -> go o{optEdit = Just m} rest
-      "--search" : rest -> go o{optSearch = SearchAll} rest
-      "--search=steps" : rest -> go o{optSearch = SearchAll, optMethod = Steps} rest
-      "--search=fit" : rest -> go o{optSearch = SearchAll, optMethod = Fit} rest
-      "--search-area" : rest -> go o{optSearch = SearchArea} rest
-      "--max-memory" : m : rest
-        | Just bytes <- size m -> go o{optMemory = Just bytes} rest
-        | otherwise -> Left $ "--max-memory wants a size such as 8g or 6000m, not " ++ m
-      "--runs" : n : rest
-        | Just k <- readMaybe n, k > 0 -> go o{optRuns = Just k} rest
-        | otherwise -> Left $ "--runs wants a count, not " ++ n
-      "--sizes" : s : rest
-        | Just sizes <- traverse readMaybe (splitOn ',' s)
-        , not (null sizes)
-        , all (> 0) sizes ->
-            go o{optSizes = Just sizes} rest
-        | otherwise -> Left $ "--sizes wants megabytes such as 16,32,64, not " ++ s
-      "--with-ghc" : g : rest -> go o{optGhc = Just g} rest
-      "--work-dir" : d : rest -> go o{optWork = Just d} rest
-      "--write" : rest -> go o{optWrite = Just "cabal.tune.config"} rest
-      arg : rest
-        | Just file <- stripPrefix "--write=" arg ->
-            if null file
-              then Left "--write= wants a file name"
-              else go o{optWrite = Just file} rest
-      ["--help"] -> Left usage
-      "--" : rest -> Right o{optArgs = rest}
-      rest -> Right o{optArgs = rest}
+    (ours, theirs) = own args
+    -- Two options can be given without their value. The library has no
+    -- such thing as an optional value, so give them it.
+    whole = \case
+      "--search" -> "--search=steps"
+      "--write" -> "--write=cabal.tune.config"
+      arg -> arg
+
+-- | Our options, from the front of the arguments, and the rest, which
+-- are cabal's: everything from the first argument that isn't an option
+-- of ours, or after a "--".
+--
+-- The library can pass on options it doesn't know, but then goes on
+-- taking ours from among them, and cabal has options by the same names,
+-- such as --with-ghc.
+own :: [String] -> ([String], [String])
+own = \case
+  [] -> ([], [])
+  "--" : rest -> ([], rest)
+  arg : given : rest
+    | arg `elem` valued -> let (ours, theirs) = own rest in (arg : given : ours, theirs)
+  arg : rest
+    | name arg `elem` alone ++ valued ++ optionally -> let (ours, theirs) = own rest in (arg : ours, theirs)
+  rest -> ([], rest)
+  where
+    name = takeWhile (/= '=')
+    alone = ["--haddock", "--repl", "--rebuild", "--empty-store", "--search-area", "--help", "-h"]
+    valued = ["--max-memory", "--runs", "--sizes", "--with-ghc", "--work-dir", "--edit"]
+    optionally = ["--search", "--write"]
+
+described :: ParserInfo Opts
+described =
+  info (parser <**> helper) $
+    fullDesc
+      <> progDesc
+        "Build a project from clean and report how much of the time GHC spent \
+        \collecting garbage. With --search, repeat the build with other settings \
+        \and say which to use."
+      <> footer
+        "Everything from the first argument that isn't one of these options is \
+        \passed to cabal build, so give the targets and the options you build \
+        \with, such as -O0 -j8 --ghc-options=-j8. The default target is all. \
+        \--search sets the jobs itself and compares with the build as given."
+
+parser :: Parser Opts
+parser =
+  build
+    <$> searching
+    <*> scenario
+    <*> optional
+      ( option count $
+          long "runs"
+            <> metavar "N"
+            <> help
+              "Builds per setting. The default is 1, or 2 for the first of \
+              \--search-area and with --rebuild, --haddock and --repl, or 3 \
+              \where the build takes under ten seconds"
+      )
+    <*> optional
+      ( option megabytes $
+          long "sizes"
+            <> metavar "A,B,..."
+            <> help
+              "With --search-area, the areas to try, in megabytes, smallest \
+              \first, and try all of them. The default is 16,32,64,128,256, \
+              \stopping after a gain when two in a row are no faster"
+      )
+    <*> optional
+      ( option bytes $
+          long "max-memory"
+            <> metavar "SIZE"
+            <> help "Leave out settings that hold more than this at once, such as 8g or 6000m"
+      )
+    <*> optional
+      ( strOption $
+          long "with-ghc"
+            <> metavar "GHC"
+            <> help "The compiler, if the one the project builds with can't be found"
+      )
+    <*> optional
+      ( strOption $
+          long "work-dir"
+            <> metavar "DIR"
+            <> help "Where to build. The default is dist-newstyle/tune"
+      )
+    <*> optional
+      ( option named $
+          long "write"
+            <> metavar "FILE"
+            <> help
+              "With a search, write the settings to a file to import from \
+              \cabal.project.local, and don't print them. --write alone writes \
+              \cabal.tune.config"
+      )
+    <*> optional
+      ( strOption $
+          long "edit"
+            <> metavar "MODULE"
+            <> help
+              "With --rebuild, the module edited. The default is the one with \
+              \the most object code in the largest component"
+      )
+    <*> switch
+      ( long "empty-store"
+          <> help
+            "Time the build from an empty store, with all that the project \
+            \depends on, as a build in CI is. The settings tried reach those \
+            \packages too"
+      )
+    <*> many (strArgument $ metavar "CABAL BUILD ARGUMENT...")
+  where
+    build (search, method) = Opts search method
+    searching =
+      option
+        how
+        ( long "search"
+            <> metavar "steps|fit"
+            <> help
+              "Try other numbers of jobs, GHC compiling in parallel by cabal's \
+              \semaphore or with threads of its own, larger allocation areas \
+              \(GHC's -A setting), and another linker if one is installed. \
+              \--search alone goes by steps from eight jobs and threads. \
+              \--search=fit fits a surface to seven builds spread over the \
+              \jobs and the threads and builds where it expects the fastest"
+        )
+        <|> flag'
+          (SearchArea, Steps)
+          ( long "search-area"
+              <> help
+                "Try larger allocation areas only, leaving the jobs and the \
+                \rest as the arguments have them"
+          )
+        <|> pure (Diagnose, Steps)
+    scenario =
+      flag'
+        Haddock
+        ( long "haddock"
+            <> help
+              "Time cabal haddock in place of cabal build, and with a search \
+              \try threads and areas for haddock"
+        )
+        <|> flag'
+          Repl
+          ( long "repl"
+              <> help
+                "Time cabal repl starting, and with a search try threads and \
+                \areas for GHCi"
+          )
+        <|> flag'
+          Rebuild
+          ( long "rebuild"
+              <> help
+                "Time cabal build after an edit to one module of a project \
+                \that is built, say where the time goes, and with a search \
+                \try threads, an area and other linkers"
+          )
+        <|> pure Build
+    how = eitherReader $ \case
+      "steps" -> Right (SearchAll, Steps)
+      "fit" -> Right (SearchAll, Fit)
+      other -> Left $ "wants steps or fit, not " ++ other
+    count = eitherReader $ \n -> case readMaybe n of
+      Just k | k > 0 -> Right (k :: Int)
+      _ -> Left $ "wants a count, not " ++ n
+    megabytes = eitherReader $ \given -> case traverse readMaybe (splitOn ',' given) of
+      Just sizes | not (null sizes), all (> 0) sizes -> Right (sizes :: [Int])
+      _ -> Left $ "wants megabytes such as 16,32,64, not " ++ given
+    bytes = eitherReader $ \m ->
+      maybe (Left $ "wants a size such as 8g or 6000m, not " ++ m) Right $ size m
+    named = eitherReader $ \file ->
+      if null file then Left "wants a file name" else Right file
 
 -- | A size in bytes from digits and a unit, @g@ or @m@.
 size :: String -> Maybe Integer
@@ -156,8 +278,8 @@ size s = case span isDigit s of
 withoutCompiler :: [String] -> (Maybe FilePath, [String])
 withoutCompiler = \case
   [] -> (Nothing, [])
-  flag : ghc : rest
-    | flag `elem` ["-w", "--with-compiler", "--with-ghc"] ->
+  given : ghc : rest
+    | given `elem` ["-w", "--with-compiler", "--with-ghc"] ->
         (Just ghc, snd $ withoutCompiler rest)
   arg : rest
     | Just ghc <- attached arg -> (Just ghc, snd $ withoutCompiler rest)

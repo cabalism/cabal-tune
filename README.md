@@ -49,7 +49,7 @@ collecting garbage, how much memory the build held, and whether GHC compiled
 in parallel.
 
 ```
-$ cabal-tune --search --max-memory 8g -O0 -j8 all
+$ cabal-tune --search -O0 -j8 all
 ```
 
 then repeats the build with other settings, about a dozen builds in all, and
@@ -67,6 +67,14 @@ To use it for this project on this machine, add to cabal.project.local:
     jobs: 16
     program-options
       ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS
+```
+
+The faster settings use more memory, sometimes several times more. To keep
+the search to what you can spare, say how much, such as `--max-memory 8g`,
+and it leaves out any settings under which the build used more:
+
+```
+$ cabal-tune --search --max-memory 8g -O0 -j8 all
 ```
 
 It can do the same for four other things you wait for: a build from an empty

@@ -2,6 +2,7 @@
 module Main (main) where
 
 import Data.List (isInfixOf, nub)
+import Data.Either (isLeft)
 import Data.Maybe (isNothing)
 import System.Directory
   ( createDirectory
@@ -106,6 +107,29 @@ optionTests =
         fmap optSearch parsed @?= Right SearchAll
         fmap optMemory parsed @?= Right (Just $ 8 * gigabyte)
         fmap optArgs parsed @?= Right ["-O0", "-j8", "all"]
+    , testCase "a value can follow an equals sign or a space" $ do
+        fmap optMemory (options ["--search", "--max-memory=8g", "all"]) @?= Right (Just $ 8 * gigabyte)
+        options ["--search", "--max-memory=8g", "all"] @?= options ["--search", "--max-memory", "8g", "all"]
+        fmap optRuns (options ["--runs=3"]) @?= Right (Just 3)
+        fmap optSizes (options ["--search-area", "--sizes=16,64"]) @?= Right (Just [16, 64])
+        fmap optEdit (options ["--rebuild", "--edit=A.B"]) @?= Right (Just "A.B")
+        fmap optGhc (options ["--with-ghc=ghc-9.12.4"]) @?= Right (Just "ghc-9.12.4")
+        fmap optWork (options ["--work-dir=/tmp/w"]) @?= Right (Just "/tmp/w")
+        -- A bad value is still caught, and cabal's own options are left alone.
+        assertBool "a bad size" . isLeft $ options ["--max-memory=lots"]
+        fmap optArgs (options ["--ghc-options=-j8", "all"]) @?= Right ["--ghc-options=-j8", "all"]
+    , testCase "two scenarios, or two kinds of search, are refused" $ do
+        assertBool "haddock and repl" . isLeft $ options ["--haddock", "--repl"]
+        assertBool "search and search-area" . isLeft $ options ["--search", "--search-area"]
+    , testCase "what is wrong is said without a summary of every option" $ do
+        options ["--runs", "many"] @?= Left "option --runs: wants a count, not many\nSee cabal-tune --help."
+        options ["--search=wide"] @?= Left "option --search: wants steps or fit, not wide\nSee cabal-tune --help."
+    , testCase "the help names every option and where the rest go" $ do
+        let help = either id (const "") $ options ["--help"]
+        mapM_
+          (\o -> assertBool (o ++ " in the help") $ o `isInfixOf` help)
+          ["--search", "--search-area", "--empty-store", "--rebuild", "--edit", "--haddock", "--repl", "--max-memory", "--runs", "--sizes", "--with-ghc", "--work-dir", "--write"]
+        assertBool "the rest" $ "passed to cabal build" `isInfixOf` unwords (words help)
     , testCase "no options is a diagnosis of the build" $ do
         fmap optSearch (options []) @?= Right Diagnose
         fmap optScenario (options []) @?= Right Build
@@ -673,9 +697,9 @@ noteTests =
     , testCase "a compiler without the semaphore isn't one that refused it" $ do
         -- What cabal says of GHC before 9.8. The note for it is the one on
         -- compiling one module at a time, not the one on protocol versions.
-        let said = "Warning: -jsem is not supported by the selected compiler, falling back to\nnormal parallelism control."
-        assertBool "not a refusal" . not $ semaphoreRefused said
-        assertBool "nor a use" . not . semaphoreUsed $ Run 1 mempty Nothing [OneAtATime] (semaphoreRefused said)
+        let warned = "Warning: -jsem is not supported by the selected compiler, falling back to\nnormal parallelism control."
+        assertBool "not a refusal" . not $ semaphoreRefused warned
+        assertBool "nor a use" . not . semaphoreUsed $ Run 1 mempty Nothing [OneAtATime] (semaphoreRefused warned)
     , testCase "what a failed build says went wrong, past its warnings" $ do
         failureOf
           ( unlines

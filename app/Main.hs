@@ -38,7 +38,7 @@ import Tune.Build
   )
 import Tune.Cores (usableCores)
 import Tune.Fit (design, next)
-import Tune.Options (Method (..), Opts (..), Search (..), options, withoutCompiler, withoutHaddock)
+import Tune.Options (Method (..), Opts (..), Search (..), optionsOrExit, withoutCompiler, withoutHaddock)
 import Tune.Report
   ( Row (..)
   , choose
@@ -80,7 +80,7 @@ main = do
   hSetBuffering stdout LineBuffering
   args <- getArgs
   -- cabal runs an external command as "cabal-tune tune ARGUMENT...".
-  opts <- either die pure . options $ case args of
+  opts <- optionsOrExit $ case args of
     "tune" : rest -> rest
     rest -> rest
   cabal <- fromMaybe "cabal" <$> lookupEnv "CABAL_EXTERNAL_CABAL_PATH"
