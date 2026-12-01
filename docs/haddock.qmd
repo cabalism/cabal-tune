@@ -1,0 +1,55 @@
+---
+title: Haddock
+---
+
+None of the build's settings reach haddock: not `-j` in `ghc-options`, not
+the area, not the semaphore. Haddock takes its own, through
+`haddock-options`, and with them runs in about half the time.
+
+```
+$ cabal-tune --haddock --search -O0 Cabal
+Building and documenting once first, untimed.
+as configured: 7.4 s
+haddock -j4, -A64m: 4.0 s
+haddock -j4, -A32m: 4.0 s
+haddock -j4, -A128m: 4.0 s
+haddock -j4, -A16m: 4.5 s
+haddock -j8, -A32m: 4.1 s
+as configured: 7.4 s
+
+Use haddock -j4, -A32m:
+  4.0 s against 7.4 s as configured, 45% faster.
+  The largest process grows from 531 MB to 584 MB.
+  The most memory held at once goes from 820 MB to 872 MB.
+
+To use it for this project on this machine, add to cabal.project.local:
+  program-options
+    haddock-options: --optghc=-j4 +RTS -A32m -RTS
+```
+
+It builds and documents everything once, untimed, and then times
+`cabal haddock` on the targets, which documents them again each time. The
+search tries four threads for the GHC inside haddock with a 64 MB area, then
+the areas either side, then eight threads, and with `--max-memory` goes on to
+smaller areas and fewer threads when nothing fits. cabal's own `-j` is left
+as you gave it. `--search-area` tries areas only.
+
+With `--write` the settings for the build and for haddock go in the same
+file, each under a line that names it and its compiler, and a search of one
+leaves the other's as they were:
+
+```
+-- cabal-tune: build ghc-10.0.0.20261109
+if impl(ghc == 10.0.0.20261109)
+  jobs: 8
+  program-options
+    ghc-options: -j8 +RTS -A32m -RTS
+-- cabal-tune: haddock ghc-10.0.0.20261109
+if impl(ghc == 10.0.0.20261109)
+  program-options
+    haddock-options: --optghc=-j4 +RTS -A32m -RTS
+```
+
+A change to `haddock-options` takes effect at once, unlike one to
+`ghc-options`, and the first `cabal haddock` after it documents the project's
+other packages again.

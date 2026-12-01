@@ -1,0 +1,57 @@
+project:
+  type: website
+
+website:
+  title: cabal-tune
+  repo-url: https://github.com/cabalism/cabal-tune
+  repo-subdir: docs
+  repo-actions: [source, issue]
+  navbar:
+    right:
+      - icon: github
+        href: https://github.com/cabalism/cabal-tune
+        aria-label: GitHub
+  sidebar:
+    style: "floating"
+    search: true
+    contents:
+      - href: index.qmd
+        text: Introduction
+      - href: install.qmd
+        text: Getting started
+      - section: Using it
+        contents:
+          - href: search.qmd
+            text: Searching the build
+          - href: settings.qmd
+            text: Using the settings
+          - href: empty-store.qmd
+            text: A build from an empty store
+          - href: rebuild.qmd
+            text: A rebuild after an edit
+          - href: haddock.qmd
+            text: Haddock
+          - href: repl.qmd
+            text: The repl
+      - section: Behind the advice
+        contents:
+          - href: how.qmd
+            text: How it searches
+          - href: found.qmd
+            text: What it found
+          - href: jobs.qmd
+            text: Jobs, the semaphore and threads
+          - href: area.qmd
+            text: Why GHC's own setting falls short
+      - href: limits.qmd
+        text: Limits
+      - href: developing.qmd
+        text: Developing
+
+format:
+  html:
+    theme:
+      light: cosmo
+      dark: darkly
+    css: styles.css
+    toc: true

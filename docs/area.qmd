@@ -1,0 +1,27 @@
+---
+title: Why GHC's own setting falls short
+---
+
+GHC is built to run with `-H`, which sizes the allocation area after every
+collection. The runtime's source (`rts/sm/GC.c` and `rts/sm/Storage.c`) and a
+count of what GHC allocates between collections on builds of the cabal
+repository agree:
+
+- The allowance is twice the live data, less what the next collection needs.
+  At `-O0` there are only 100 to 250 MB live, which leaves an area of 15 to
+  75 MB with one module at a time, and the 4 MB minimum when the heap is at
+  its largest.
+- The allowance is divided equally between GHC's threads, busy or not, and a
+  collection starts as soon as one thread's part is full. With eight modules
+  at once the whole process allocates only 4 to 20 MB between collections.
+- `-A` is per thread, and from 16 MB the runtime hands the area out in 4 MB
+  chunks, so a busy thread can take more than its share. That is why `-A`
+  gains so much more with parallel compilation.
+- Giving `-H` a size makes no difference up to GHC 10.0. A bare `-H` turns on
+  an automatic mode that replaces the size at the first major collection, and
+  the built-in `-H` can't be turned off: `-H0` is rejected as out of range.
+- GHC's development branch accepts `-H0` since October 2026, so there a fixed
+  size can be tried. On a nightly, with eight modules at once, `-H0 -H2g`
+  builds in 30.3 s and `-H0 -H1g -A16m` in 29.0 s, against 34.1 s as
+  configured and 27.5 s for `-A64m`. The fixed sizes hold the whole 2 GB or
+  1 GB; `-A64m` holds 0.9 GB. So `-A` is still the setting to tune.

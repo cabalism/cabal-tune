@@ -1,0 +1,49 @@
+---
+title: Using the settings
+---
+
+The setting it recommends goes in `cabal.project.local`, or under
+`program-default-options` in cabal's configuration file to apply to every
+project. Neither changes the identity of packages in cabal's store. Don't use
+the `GHCRTS` environment variable: it applies to every Haskell program you
+run.
+
+The tool doesn't write to the project's own files. It prints the settings to
+add to `cabal.project.local`, or with `--write` writes a file of its own, to
+be imported with a line there:
+
+```
+import: cabal.tune.config
+```
+
+Either way, `cabal configure` writes `cabal.project.local` afresh. It keeps
+the old one as `cabal.project.local~`, but the settings or the import are
+gone from the new one until you put them back. Its `--enable-append` doesn't
+help: it refuses a file that has an import or a condition in it.
+
+The settings are under a condition on the compiler they were found with, in
+the file and as printed, because what suits one compiler can be far from what
+suits another:
+
+```
+-- cabal-tune: build ghc-9.12.4
+if impl(ghc == 9.12.4)
+  jobs: 8
+  program-options
+    ghc-options: -j8 +RTS -A32m -RTS
+```
+
+The file keeps a part for each compiler searched with, so a search with
+another adds to it, and a build with a compiler that hasn't been searched
+gets no settings from it. cabal has conditions in project files from 3.8;
+with an older cabal the settings are printed without one.
+
+The settings are for one machine, so keep the file out of version control and
+the import out of `cabal.project`, where a missing file is an error for
+everyone else. Imports need cabal 3.8 or later.
+
+A changed setting has no effect in a build directory that cabal has already
+configured. cabal leaves `-j` and runtime options out of what it compares
+when deciding whether to configure a package again, which is why they don't
+change package identities, and it goes on using the values from last time.
+Run `cabal clean` after adding, changing or removing them.

@@ -1,0 +1,29 @@
+---
+title: Limits
+---
+
+- Each setting tried costs a clean build of the project, and a search about
+  a dozen.
+- It tunes the jobs, GHC's threads, how GHC compiles in parallel, `-A` and
+  the linker. Other runtime settings are left as given; of those tried by
+  hand, the collector's thread count (`-qn`, `-qg`) only made builds slower.
+- A search from an empty store costs about a dozen builds of everything the
+  project depends on. For pandoc that was 52 minutes. It has been run on one
+  project.
+- The starting points of the search by steps, and the 2% and 5% it goes by,
+  come from one machine of 24 cores. `--search-fit` leans on them less, but
+  has been run on that machine alone.
+- Memory is added up from `/proc`, so on Linux only. Elsewhere the search
+  runs but `--max-memory` has nothing to go on. It is sampled five times a
+  second and can miss a peak, so leave some room under the limit.
+- A limit on processor time is read from the second version of control
+  groups and, untried, from the first. It hasn't been run in a container.
+- A rebuild is timed after an edit that leaves the module's interface as it
+  was. What an edit to an interface costs depends on what imports it, and
+  isn't measured.
+- Another linker is given to GHC as `-optl-fuse-ld`, which reaches the
+  executables. Tried with mold and gold; lld is untried.
+- The answer is for one machine, one compiler and one set of build options.
+- Tried with cabal 3.2 to 3.18 and GHC 8.10 to 10.0, on small packages and
+  on cabal and pandoc. It needs a POSIX shell for the script that stands in
+  for the compiler, so not Windows as it stands.

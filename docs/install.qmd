@@ -1,0 +1,51 @@
+---
+title: Getting started
+---
+
+## Installing
+
+It isn't on Hackage. From a checkout of the
+[repository](https://github.com/cabalism/cabal-tune):
+
+```
+$ git clone https://github.com/cabalism/cabal-tune
+$ cd cabal-tune
+$ cabal install
+```
+
+That puts the executable where cabal installs them, which has to be on the
+path. `cabal path --installdir` says where that is.
+
+## What is needed
+
+| | |
+|---|---|
+| GHC | 9.6 to 10.0 to build the tool. The project it tunes can use another. |
+| cabal | Any from 3.2. Settings under a condition on the compiler, and the file `--write` makes, need 3.8. The semaphore needs 3.12 and GHC 9.8. |
+| Linux | For the memory figures, which are read from `/proc`. Elsewhere on Unix a search runs but `--max-memory` has nothing to go on. |
+| A POSIX shell | For the script that stands in for the compiler. So not Windows as it stands. |
+
+## How cabal finds it
+
+When cabal is asked for a command it doesn't have, such as `cabal tune`, it
+looks on the path for an executable named `cabal-tune` and runs it with the
+rest of the arguments. It tells the executable where cabal itself is with the
+`CABAL_EXTERNAL_CABAL_PATH` environment variable, and the tool uses that
+cabal for every build. Run by its own name, `cabal-tune` uses the `cabal` on
+the path.
+
+## A first run
+
+In a project, with the targets and options you build with:
+
+```
+$ cabal-tune -O0 -j8 all
+```
+
+builds once from clean and says how much of the time GHC spent collecting
+garbage, how much memory the build held, and whether GHC compiled in
+parallel. Nothing is searched and nothing is recommended. Go on to
+[searching the build](search.qmd).
+
+The tool builds in a directory of its own, `dist-newstyle/tune`, and never
+writes to your project files or your sources.

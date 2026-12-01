@@ -1,0 +1,103 @@
+---
+title: How it searches
+---
+
+1. A build that isn't timed, then the build as you gave it, for comparison.
+2. GHC compiling in parallel with threads of its own, and by cabal's
+   semaphore, with a 64 MB allocation area.
+3. Smaller and larger areas for whichever won.
+4. Other numbers of jobs for cabal and of threads for GHC.
+5. Another linker, if mold, lld or gold is installed.
+6. With `--max-memory`, smaller areas and fewer jobs if nothing so far fits.
+7. The build as you gave it again, to see that the machine has kept its
+   speed, and the closest settings again, to tell them apart.
+
+It takes a difference for real only if it is more than builds with the same
+settings vary by, and more than 2%. Of the settings it can't tell from the
+fastest, it recommends the one that held the least memory, and it offers a
+lighter choice where one costs little more time.
+
+`--search-fit` goes about steps 2 and 4 another way, fitting a surface to
+builds spread over jobs and threads. It takes a few builds more and doesn't
+depend on the starting points of the steps, which were chosen on one machine.
+
+The rest of this page is the detail.
+
+## How it measures
+
+1. Plans the build to learn which version of the compiler the project uses,
+   and finds it: where `cabal path` says it is, if this cabal has that
+   command, or else on the `PATH`. Then writes a script that runs it with the
+   settings under test and has each compiler process write its runtime
+   statistics to a file of its own.
+2. Builds in a build directory of its own, removed before every clean build,
+   so the project's own build is left alone. Dependencies from outside the
+   project are built first and not timed.
+3. Times `cabal build`, adds up the statistics of every compiler process, and
+   a few times a second adds up the memory of every process of the build, to
+   find the most held at once.
+
+## The search, step by step
+
+With `--search` it settles one thing at a time. Measured, the settings turned
+out nearly independent of each other, so this finds in about a dozen builds
+what trying every combination would take dozens to find.
+
+1. A build that isn't timed, and then the build as given, for comparison.
+   Without the first, the build as given was often a percent or two slower
+   at the start of a search than at the end.
+2. How GHC compiles in parallel: with threads of its own, then by the
+   semaphore, both with eight jobs (or as many as the machine has cores, if
+   fewer) and a 64 MB area. Then the semaphore again with as many jobs as
+   the machine has cores. The semaphore shares its jobs among every GHC,
+   where eight jobs of GHCs with eight threads each can run up to 64
+   threads, so with the same `-j` the semaphore is held to fewer.
+3. The area, for whichever won: 32 and 128 MB, and then 16 or 256 MB if that
+   direction is still gaining.
+4. The jobs: as many as the machine has cores, if the winner had fewer. On
+   a machine of eight cores or fewer, half as many too, as the count can be
+   of hyperthreads or of cores shared with other virtual machines. The
+   cores are those the tool may run on, or fewer where a control group
+   limits its processor time, as a container's limit does. Then jobs and
+   threads that differ: half the jobs with twice the threads, and twice the
+   jobs with the same threads.
+5. Another linker, with the best so far: the first found on the `PATH` of
+   mold, lld and gold. If that gains, the same linker with the settings that
+   hold less memory, as the linker has nothing to do with memory.
+6. If nothing so far keeps within `--max-memory`, smaller areas and then
+   fewer jobs, until something does.
+7. The build as given again. If it now takes a different time, something else
+   was using the machine, and the tool says so.
+8. The closest again: up to three of the settings within 5% of the fastest.
+9. If the fastest looks faster than the build as given but not by more than
+   the noise allows, both again, up to three times, until it is one or the
+   other. How long a build must be for one timing to do depends on the
+   machine, so this goes by the timings and not by the clock.
+
+With `--search-fit` steps 2 and 4 give way to a fitted surface. It builds
+seven times with the jobs and GHC's threads each at a quarter, a half or all
+of the cores, fits the log of the time as a quadratic in the logs of the two,
+and builds where that expects the fastest, fitting again after each, until
+nothing more is expected to gain 2% or four such builds are made. It looks no
+lower than half the least number it was fitted to, as the surface isn't to be
+trusted far from its builds. The semaphore is tried once, with every core.
+This took two and four builds more on pandoc. It owes nothing to the eight
+that the steps start from, so it suits a machine unlike the one those were
+chosen on. On pandoc the surface predicted builds it wasn't fitted to within
+about 3%, for the project's own packages and from an empty store alike. A
+machine of fewer than four cores has no seven different builds to fit to, and
+is searched by steps.
+
+The settings built twice say how much a build varies, as a standard deviation
+in seconds. The two builds as given aren't counted with them unless nothing
+else was built twice: they are the first and last of the search, and the first
+is often slower for coming to cold caches. In seconds because, measured over
+repeated builds, a 30 s build and a 74 s build of the same packages both
+varied by about 0.2 s. It takes a difference for real only if it is more than
+two standard deviations of that difference, and more than 2% of the slower
+build's time. Of the settings the fastest doesn't beat by that much it
+recommends the one that held the least memory. The table has a star against
+each of the settings that no others were both faster than and held less memory
+than, which are the trade-offs worth choosing among. If other settings took no
+more than 5% longer and held a fifth less memory or better, it gives those as
+well, with what they cost in time and save in memory.

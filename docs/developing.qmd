@@ -1,0 +1,37 @@
+---
+title: Developing
+---
+
+## Tests
+
+```
+$ cabal test unit
+$ cabal test smoke
+```
+
+`unit` covers the parts that need no build: the options, choosing among
+results, the fitted surface, counting cores, the settings and their file,
+reading GHC's statistics, and the scripts that stand in for the compiler and
+haddock, which it runs with a program in their place that prints its
+arguments. `smoke` runs the tool on
+two small projects, one of a single package and one of three packages that
+depend on each other, for the build by both kinds of search, a rebuild,
+haddock and the repl. It needs cabal and GHC on the `PATH` and takes about
+nine minutes.
+
+## These pages
+
+The site is made with [Quarto](https://quarto.org). From the root of the
+repository:
+
+```
+$ quarto preview docs
+```
+
+shows it and follows changes, and
+
+```
+$ quarto render docs
+```
+
+writes it to `docs/_site`.
