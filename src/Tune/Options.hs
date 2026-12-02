@@ -14,8 +14,10 @@ module Tune.Options
 import Data.Char (isDigit, toLower)
 import Data.List (stripPrefix)
 import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Version (showVersion)
 import Options.Applicative
 import Options.Applicative.Help (renderHelp)
+import Paths_cabal_tune (version)
 import System.Exit (ExitCode (..), die, exitSuccess)
 import Text.Read (readMaybe)
 import Tune.Build (Scenario (..))
@@ -88,6 +90,12 @@ said failed = case execFailure failed "cabal-tune" of
     , code
     )
 
+-- | --version prints the version and stops, as --help does the help.
+versioner :: Parser (a -> a)
+versioner =
+  infoOption ("cabal-tune " ++ showVersion version) $
+    long "version" <> help "Show the version and stop"
+
 parse :: [String] -> ParserResult Opts
 parse args = execParserPure (prefs $ columns 80) described $ ours ++ "--" : theirs
   where
@@ -122,12 +130,13 @@ own = \case
       , "--write"
       , "--help"
       , "-h"
+      , "--version"
       ]
     valued = ["--max-memory", "--runs", "--sizes", "--with-ghc", "--work-dir", "--edit", "--write-to"]
 
 described :: ParserInfo Opts
 described =
-  info (parser <**> helper) $
+  info (parser <**> helper <**> versioner) $
     fullDesc
       <> progDesc
         "Build a project from clean and report how much of the time GHC spent \

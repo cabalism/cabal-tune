@@ -1,7 +1,7 @@
 -- | Tests of the parts that don't need a build.
 module Main (main) where
 
-import Data.List (isInfixOf, nub)
+import Data.List (isInfixOf, isPrefixOf, nub)
 import Data.Either (isLeft)
 import Data.Maybe (isNothing)
 import System.Directory
@@ -118,6 +118,10 @@ optionTests =
         -- A bad value is still caught, and cabal's own options are left alone.
         assertBool "a bad size" . isLeft $ options ["--max-memory=lots"]
         fmap optArgs (options ["--ghc-options=-j8", "all"]) @?= Right ["--ghc-options=-j8", "all"]
+    , testCase "--version is answered, not passed to cabal" $
+        case options ["--version"] of
+          Left text -> assertBool text $ "cabal-tune 0." `isPrefixOf` text
+          Right opts -> assertFailure $ "parsed as " ++ show opts
     , testCase "two scenarios, or two kinds of search, are refused" $ do
         assertBool "haddock and repl" . isLeft $ options ["--haddock", "--repl"]
         assertBool "search and search-area" . isLeft $ options ["--search", "--search-area"]

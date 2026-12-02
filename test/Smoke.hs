@@ -41,6 +41,8 @@ main =
     , search
     , searchFit
     , searchArea
+    , emptyStore
+    , emptyStoreElsewhere
     , haddock
     , repl
     , rebuild
@@ -127,6 +129,25 @@ searchArea = testCase "a search of the area, written to a file" . withProject $ 
       file `has` "-- cabal-tune: build"
       file `has` "ghc-options: +RTS -A"
     else out `has` "Nothing tried was faster"
+
+emptyStore :: TestTree
+emptyStore = testCase "a search from an empty store" . withProject $ \dir -> do
+  out <- tune dir ["--empty-store", "--search", "--runs", "1", "-j2"]
+  out `has` "Building from an empty store each time"
+  baselines out
+  out `has` "most at once"
+  -- The settings reach what the project depends on, and come with the
+  -- warning against keeping them beside the others.
+  when ("\nUse " `isInfixOf` out) $ do
+    out `has` "package *"
+    out `has` "WARNING"
+  -- The store is the tool's own, in its work directory.
+  assertBool "the tool's store" =<< doesDirectoryExist (dir </> "dist-newstyle" </> "tune" </> "store")
+
+emptyStoreElsewhere :: TestTree
+emptyStoreElsewhere = testCase "an empty store is for the build alone" . withProject $ \dir -> do
+  err <- tuneFails dir ["--empty-store", "--rebuild"]
+  err `has` "--empty-store is for the build"
 
 haddock :: TestTree
 haddock = testCase "a diagnosis of haddock" . withProject $ \dir -> do
@@ -229,6 +250,15 @@ tune dir args = do
     ExitFailure n ->
       assertFailure $
         unlines ["cabal-tune " ++ unwords args ++ " failed with " ++ show n ++ ":", out, err]
+
+-- | Run the tool in a project, and give what it said on failing. It must
+-- fail.
+tuneFails :: FilePath -> [String] -> IO String
+tuneFails dir args = do
+  (code, out, err) <- readCreateProcessWithExitCode (proc "cabal-tune" args){cwd = Just dir} ""
+  case code of
+    ExitFailure _ -> pure err
+    ExitSuccess -> assertFailure $ unlines ["cabal-tune " ++ unwords args ++ " succeeded:", out]
 
 has :: String -> String -> Assertion
 has text part = assertBool ("expected " ++ show part ++ " in:\n" ++ text) $ part `isInfixOf` text
