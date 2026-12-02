@@ -20,7 +20,11 @@ Four things decide most of how long a build takes, beyond the code itself:
 - The linker. After an edit to one module, linking can take longer than
   compiling.
 
-The usual advice comes down to a fast project along these lines:
+We can make our builds go faster with a customised project but are left to run
+the experiments and check build times ourselves. I never got around to that,
+as I really hate tweaking settings and customising environments manually. If I
+had been bothered, it might have looked like this, and saved me days of my
+life waiting for builds:
 
 ```{.cabal filename="cabal.fast.project"}
 import: cabal.project
