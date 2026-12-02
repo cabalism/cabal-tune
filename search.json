@@ -1,0 +1,353 @@
+[
+  {
+    "objectID": "developing.html",
+    "href": "developing.html",
+    "title": "Developing",
+    "section": "",
+    "text": "$ cabal test unit\n$ cabal test smoke\nunit covers the parts that need no build: the options, choosing among results, the fitted surface, counting cores, the settings and their file, reading GHC’s statistics, and the scripts that stand in for the compiler and haddock, which it runs with a program in their place that prints its arguments. smoke runs the tool on two small projects, one of a single package and one of three packages that depend on each other, for the build by both kinds of search, a rebuild, haddock and the repl. It needs cabal and GHC on the PATH and takes about nine minutes.",
+    "crumbs": [
+      "Developing"
+    ]
+  },
+  {
+    "objectID": "developing.html#tests",
+    "href": "developing.html#tests",
+    "title": "Developing",
+    "section": "",
+    "text": "$ cabal test unit\n$ cabal test smoke\nunit covers the parts that need no build: the options, choosing among results, the fitted surface, counting cores, the settings and their file, reading GHC’s statistics, and the scripts that stand in for the compiler and haddock, which it runs with a program in their place that prints its arguments. smoke runs the tool on two small projects, one of a single package and one of three packages that depend on each other, for the build by both kinds of search, a rebuild, haddock and the repl. It needs cabal and GHC on the PATH and takes about nine minutes.",
+    "crumbs": [
+      "Developing"
+    ]
+  },
+  {
+    "objectID": "developing.html#these-pages",
+    "href": "developing.html#these-pages",
+    "title": "Developing",
+    "section": "These pages",
+    "text": "These pages\nThe site is made with Quarto. From the root of the repository:\n$ quarto preview docs\nshows it and follows changes, and\n$ quarto render docs\nwrites it to docs/_site.",
+    "crumbs": [
+      "Developing"
+    ]
+  },
+  {
+    "objectID": "found.html",
+    "href": "found.html",
+    "title": "What it found",
+    "section": "",
+    "text": "What cabal-tune advised for eight projects on one machine, of 24 cores and 61 GB. Each is the project’s own packages at -O0, with what it depends on already built, starting from -j8. They are single searches, so take differences of a second or less as nothing.",
+    "crumbs": [
+      "Behind the advice",
+      "What it found"
+    ]
+  },
+  {
+    "objectID": "found.html#builds-that-failed",
+    "href": "found.html#builds-that-failed",
+    "title": "What it found",
+    "section": "Builds that failed",
+    "text": "Builds that failed\nParallel builds of ghcup-hs with GHC 9.12.4 fail now and then, with errors such as:\nlibHSghc-prim-0.13.0-ec11-ghc9.12.4.so: withBinaryFile: invalid argument (Bad file descriptor)\nFive of thirteen builds failed in one search and four of thirteen in another, with GHC’s own threads and with the semaphore. A plain cabal build --ghc-options=-j8, without the tool, failed once in eight. The builds that compiled one module at a time all passed. The same failure is GHC issue 26803. None of the other seven projects failed.",
+    "crumbs": [
+      "Behind the advice",
+      "What it found"
+    ]
+  },
+  {
+    "objectID": "found.html#a-search-in-full",
+    "href": "found.html#a-search-in-full",
+    "title": "What it found",
+    "section": "A search, in full",
+    "text": "A search, in full\nOn pandoc, GHC 9.12.4, cabal 3.16.1.0, 24 cores and 61 GB:\n$ cabal-tune --search -O0 -j8 all\nBuilding once first, untimed.\nas configured: 77.8 s\n-j8, GHC -j8, -A64m: 34.2 s\n-j8 --semaphore, -A64m: 37.7 s\n-j24 --semaphore, -A64m: 37.3 s\n-j8, GHC -j8, -A32m: 34.8 s\n-j8, GHC -j8, -A128m: 33.9 s\n-j24, GHC -j24, -A64m: 33.3 s\n-j4, GHC -j16, -A64m: 33.6 s\n-j16, GHC -j8, -A64m: 33.7 s\n-j16, GHC -j8, -A64m, mold: 30.3 s\nas configured: 78.0 s\nThe closest again, to tell them apart.\n-j16, GHC -j8, -A64m, mold: 30.6 s\n\nsettings                       time (s)    GC (s)   GC share   largest process   most at once\nas configured *                77.8-78.0   7.6      11%        915 MB            1.4 GB\n-j8, GHC -j8, -A64m            34.2        2.0      8%         1.5 GB            2.2 GB\n-j8 --semaphore, -A64m         37.7        3.2      11%        1.6 GB            2.0 GB\n-j24 --semaphore, -A64m        37.3        3.0      10%        1.8 GB            2.2 GB\n-j8, GHC -j8, -A32m *          34.8        2.7      10%        1.3 GB            1.7 GB\n-j8, GHC -j8, -A128m           33.9        1.5      6%         2.0 GB            2.8 GB\n-j24, GHC -j24, -A64m          33.3        1.5      6%         2.7 GB            3.3 GB\n-j4, GHC -j16, -A64m           33.6        1.7      6%         2.2 GB            2.7 GB\n-j16, GHC -j8, -A64m *         33.7        2.0      8%         1.6 GB            2.1 GB\n-j16, GHC -j8, -A64m, mold *   30.3-30.6   2.0      9%         1.5 GB            2.2 GB\n\n* no other settings were both faster and held less memory at once.\n\nUse -j16, GHC -j8, -A64m, mold:\n  30.5 s against 77.9 s as configured, 61% faster.\n  The largest process grows from 915 MB to 1.5 GB.\n  The most memory held at once goes from 1.4 GB to 2.2 GB.\n\nTo use it for this project on this machine, add to cabal.project.local:\n  if impl(ghc == 9.12.4)\n    jobs: 16\n    program-options\n      ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS\n\nThe condition keeps these to GHC 9.12.4, which they were found for.\n\nThis links executables with mold in place of GHC's usual linker.\n\nCompiling in parallel at all is most of the gain: 77.9 s to 34.2 s.\nEvery split of jobs and threads with eight threads or more for GHC came within a second of the others, so the choice among them went on memory.\nThe linker was worth more than any of those choices, about 3 s.\nThe semaphore was 3 to 4 s behind GHC’s own threads with eight jobs or with all 24.\nA second search of the same build can choose other jobs and threads for the same time. They are that close.\n\nOn the cabal repository, the library of cabal-install with GHC 10.0 and cabal from master, the same search went from 71.9 s as configured to 29.0 s with -j8, GHC -j8 and -A128m, holding 2.8 GB, and offered -A32m as the lighter choice, 30.2 s holding 1.4 GB. mold made no difference there, 28.8 s against 28.9 s: the target is a library, with nothing to link. Both ways with the semaphore took 34 s.\nThe area alone, with --search-area, for two ways of running that build of the cabal repository, -O0:\n\n\n\nArea\nEight modules at once\nOne module at a time\n\n\n\n\nas configured\n35.5 s\n70.4 s\n\n\n16 MB\n32.2 s\n71.4 s\n\n\n32 MB\n29.1 s\n71.2 s\n\n\n64 MB\n28.7 s\n70.3 s\n\n\n128 MB\n28.5 s\n68.6 s\n\n\n256 MB\n28.7 s\n68.1 s\n\n\n\nEach figure is the mean of two builds. With parallel compilation a larger area is worth 19%, and nothing more is gained past 32 MB. With serial compilation, cabal’s default, it is worth 3% and only from 128 MB: garbage collection time falls, but the rest of the compiler slows by nearly as much, and the smaller areas are a little slower than none. The share of time spent collecting garbage shows what could be gained, not what will be.",
+    "crumbs": [
+      "Behind the advice",
+      "What it found"
+    ]
+  },
+  {
+    "objectID": "how.html",
+    "href": "how.html",
+    "title": "How it searches",
+    "section": "",
+    "text": "A build that isn’t timed, then the build as you gave it, for comparison.\nGHC compiling in parallel with threads of its own, and by cabal’s semaphore, with a 64 MB allocation area.\nSmaller and larger areas for whichever won.\nOther numbers of jobs for cabal and of threads for GHC.\nAnother linker, if mold, lld or gold is installed.\nWith --max-memory, smaller areas and fewer jobs if nothing so far fits.\nThe build as you gave it again, to see that the machine has kept its speed, and the closest settings again, to tell them apart.\nIt takes a difference for real only if it is more than builds with the same settings vary by, and more than 2%. Of the settings it can’t tell from the fastest, it recommends the one that held the least memory, and it offers a lighter choice where one costs little more time.\n--search-fit goes about steps 2 and 4 another way, fitting a surface to builds spread over jobs and threads. It takes a few builds more and doesn’t depend on the starting points of the steps, which were chosen on one machine.\nThe rest of this page is the detail.",
+    "crumbs": [
+      "Behind the advice",
+      "How it searches"
+    ]
+  },
+  {
+    "objectID": "how.html#how-it-measures",
+    "href": "how.html#how-it-measures",
+    "title": "How it searches",
+    "section": "How it measures",
+    "text": "How it measures\n\nPlans the build to learn which version of the compiler the project uses, and finds it: where cabal path says it is, if this cabal has that command, or else on the PATH. Then writes a script that runs it with the settings under test and has each compiler process write its runtime statistics to a file of its own.\nBuilds in a build directory of its own, removed before every clean build, so the project’s own build is left alone. Dependencies from outside the project are built first and not timed.\nTimes cabal build, adds up the statistics of every compiler process, and a few times a second adds up the memory of every process of the build, to find the most held at once.",
+    "crumbs": [
+      "Behind the advice",
+      "How it searches"
+    ]
+  },
+  {
+    "objectID": "how.html#the-search-step-by-step",
+    "href": "how.html#the-search-step-by-step",
+    "title": "How it searches",
+    "section": "The search, step by step",
+    "text": "The search, step by step\nWith --search it settles one thing at a time. Measured, the settings turned out nearly independent of each other, so this finds in about a dozen builds what trying every combination would take dozens to find.\n\nA build that isn’t timed, and then the build as given, for comparison. Without the first, the build as given was often a percent or two slower at the start of a search than at the end.\nHow GHC compiles in parallel: with threads of its own, then by the semaphore, both with eight jobs (or as many as the machine has cores, if fewer) and a 64 MB area. Then the semaphore again with as many jobs as the machine has cores. The semaphore shares its jobs among every GHC, where eight jobs of GHCs with eight threads each can run up to 64 threads, so with the same -j the semaphore is held to fewer.\nThe area, for whichever won: 32 and 128 MB, and then 16 or 256 MB if that direction is still gaining.\nThe jobs: as many as the machine has cores, if the winner had fewer. On a machine of eight cores or fewer, half as many too, as the count can be of hyperthreads or of cores shared with other virtual machines. The cores are those the tool may run on, or fewer where a control group limits its processor time, as a container’s limit does. Then jobs and threads that differ: half the jobs with twice the threads, and twice the jobs with the same threads.\nAnother linker, with the best so far: the first found on the PATH of mold, lld and gold. If that gains, the same linker with the settings that hold less memory, as the linker has nothing to do with memory.\nIf nothing so far keeps within --max-memory, smaller areas and then fewer jobs, until something does.\nThe build as given again. If it now takes a different time, something else was using the machine, and the tool says so.\nThe closest again: up to three of the settings within 5% of the fastest.\nIf the fastest looks faster than the build as given but not by more than the noise allows, both again, up to three times, until it is one or the other. How long a build must be for one timing to do depends on the machine, so this goes by the timings and not by the clock.\n\nWith --search-fit steps 2 and 4 give way to a fitted surface. It builds seven times with the jobs and GHC’s threads each at a quarter, a half or all of the cores, fits the log of the time as a quadratic in the logs of the two, and builds where that expects the fastest, fitting again after each, until nothing more is expected to gain 2% or four such builds are made. It looks no lower than half the least number it was fitted to, as the surface isn’t to be trusted far from its builds. The semaphore is tried once, with every core. This took two and four builds more on pandoc. It owes nothing to the eight that the steps start from, so it suits a machine unlike the one those were chosen on. On pandoc the surface predicted builds it wasn’t fitted to within about 3%, for the project’s own packages and from an empty store alike. A machine of fewer than four cores has no seven different builds to fit to, and is searched by steps.\nThe settings built twice say how much a build varies, as a standard deviation in seconds. The two builds as given aren’t counted with them unless nothing else was built twice: they are the first and last of the search, and the first is often slower for coming to cold caches. In seconds because, measured over repeated builds, a 30 s build and a 74 s build of the same packages both varied by about 0.2 s. It takes a difference for real only if it is more than two standard deviations of that difference, and more than 2% of the slower build’s time. Of the settings the fastest doesn’t beat by that much it recommends the one that held the least memory. The table has a star against each of the settings that no others were both faster than and held less memory than, which are the trade-offs worth choosing among. If other settings took no more than 5% longer and held a fifth less memory or better, it gives those as well, with what they cost in time and save in memory.",
+    "crumbs": [
+      "Behind the advice",
+      "How it searches"
+    ]
+  },
+  {
+    "objectID": "jobs.html",
+    "href": "jobs.html",
+    "title": "Jobs, the semaphore and GHC’s own threads",
+    "section": "",
+    "text": "How much a larger area gains depends on how GHC is asked to compile in parallel, and there are three ways to run a build with -jN:\n\n-jN alone. cabal builds up to N packages at once, and each GHC compiles one module at a time.\n-jN --semaphore. cabal and every GHC share one pool of N jobs, so the whole build compiles at most N modules at once.\n-jN with -jM in ghc-options. Each GHC has M threads of its own, whatever cabal and the other GHCs are doing, so up to N times M at once.\n\nSo the same N is not the same amount of work at once. -j8 --semaphore is held to 8 threads, where -j8 with GHC’s -j8 can run 64. To compare the two fairly, give the semaphore as many jobs as the machine has cores, which is why the search tries it that way as well.\nDon’t give both --semaphore and -j in ghc-options. cabal passes GHC the semaphore first and the ghc-options after, GHC takes the later of the two, and the semaphore is ignored without a word. The build then runs as the third kind: 38.3 s on the first build below, against 37.9 s without --semaphore and 42.1 s with the semaphore alone.\nTwo builds, GHC 10.0, 24 cores. The first is the cabal repository, a chain of a few large packages at -O0, the mean of two builds. The second is 133 packages from Hackage built into an empty store, one to three builds each. In the --semaphore rows N is the whole pool; in the rows under them it is cabal’s jobs and each GHC’s threads too.\n\n\n\n\n\n\n\n\n\n\nFew large packages\n-j8\n-j24\n-j8, -A64m\n-j24, -A64m\n\n\n\n\nalone\n70.4 s\n70.1 s\n70.3 s\n70.4 s\n\n\n--semaphore\n39.9 s\n40.5 s\n34.0 s\n34.0 s\n\n\n-jN in ghc-options\n35.6 s\n37.8 s\n29.0 s\n28.9 s\n\n\n\n\n\n\n\n\n\n\n\n\n\nMany small packages\n-j8\n-j24\n-j8, -A64m\n-j24, -A64m\n\n\n\n\nalone\n140.2 s\n134.6 s\n132.7 s\n130.5 s\n\n\n--semaphore\n118.6 s\n110.3 s\n101.1 s\n94.3 s\n\n\n-jN in ghc-options\n105.6 s\n109.7 s\n79.4 s\n75.3 s\n\n\n\nPandoc, GHC 9.12.4, cabal 3.16.1.0, the same machine, all with -A64m. Its own packages are from searches by the tool, and the builds from an empty store were run by hand, with the options under package *:\n\n\n\nPandoc\nits own packages\nfrom an empty store\n\n\n\n\n-j8 alone\n78.0 s, with the area as configured\n271 s\n\n\n-j8 --semaphore\n37.7 s\n219 s\n\n\n-j24 --semaphore\n37.3 s\n190 s\n\n\n-j8, GHC -j8\n34.2 s\n181 s\n\n\n-j16, GHC -j8\n33.7 s\n177 s\n\n\n-j4, GHC -j16\n33.6 s\n250 s\n\n\n\n\nEither way of compiling in parallel beats -jN alone, by a lot.\nA larger area is worth more than the choice between the two: 6 s of 36 on the first build and 16 to 34 s of 106 to 119 on the second.\nGHC’s own threads were faster than the semaphore even when the semaphore had every core. With -A64m: 29.0 s against 34.0 s for the few large packages, 75 to 79 s against 94 s for the many small ones, and for pandoc 34 s against 37 s for its own packages and 177 to 181 s against 190 s from an empty store. I haven’t looked into why.\nAt the same N the gap is wider, but that sets 8 threads against as many as 64, and says more about the count than about the semaphore.\nThe semaphore’s pool is a limit on threads, which GHC’s own threads have not. That didn’t save memory here: for pandoc’s own packages the semaphore with 24 jobs held 2.2 GB at once, as -j8 with GHC’s -j8 did, though -j24 with GHC’s -j24 held 3.3 GB. Pinned to four cores, the two tied from an empty store, at 422 s and 423 s. So on a small machine the semaphore may be the better choice, for doing as well with fewer threads.\nCabal’s jobs and GHC’s threads are worth setting apart, and the two kinds of build want them opposite ways. For pandoc’s own packages the jobs hardly mattered past 2 and threads gained up to 16. From an empty store the jobs mattered most, up to about 16, and threads gained up to about 8: -j4 with GHC’s -j16 took 250 s where -j16 with GHC’s -j8 took 177 s. The search tries both splits, and --search-fit looks further.\n\n\nOlder cabals and compilers\nThe semaphore only works when cabal and GHC speak the same version of its protocol. cabal 3.12 to 3.16 speak version 1, as do GHC 9.8 to 9.14.1. cabal 3.18 and later speak version 2, as do GHCs with a Semaphore version line in ghc --info (10.0, and prereleases of 9.14 after 9.14.1). When they differ the build still succeeds, but GHC compiles one module at a time, as with -jN alone. cabal 3.18 warns of this, and so does a newer GHC under an older cabal, but not at -v0. cabal-tune reports it.\nThe 3.12.1.0 source of the cabal repository built with GHC 9.10.3 at -j8 and -O0, the mean of two builds:\n\n\n\n\n\n\n\n\n\n\n\ncabal\nalone\n--semaphore\n-j8 in ghc-options\n--semaphore, -A64m\n-j8, -A64m\n\n\n\n\n3.12.1.0\n70.3 s\n43.0 s\n38.5 s\n38.4 s\n33.4 s\n\n\n3.14.2.0\n69.3 s\n42.8 s\n38.1 s\n37.9 s\n32.6 s\n\n\n3.16.1.0\n69.5 s\n42.4 s\n38.3 s\n37.9 s\n32.9 s\n\n\n3.18.2.0\n63.3 s\n63.5 s\n32.5 s\n63.9 s\n27.2 s\n\n\nmaster\n64.4 s\n64.2 s\n32.7 s\n65.1 s\n27.3 s\n\n\n\nEach cabal building the source of its own release, otherwise the same. The sources differ, so compare along a row and not down a column:\n\n\n\n\n\n\n\n\n\n\n\ncabal and source\nalone\n--semaphore\n-j8 in ghc-options\n--semaphore, -A64m\n-j8, -A64m\n\n\n\n\n3.14.2.0\n72.1 s\n44.4 s\n39.4 s\n39.3 s\n33.8 s\n\n\n3.16.1.0\n73.0 s\n45.4 s\n40.4 s\n40.1 s\n35.1 s\n\n\n3.18.2.0\n69.4 s\n69.4 s\n36.2 s\n69.8 s\n30.4 s\n\n\n\n\n-jN in ghc-options works the same with every cabal, and a larger area gains about 5 s on each.\nWith cabal 3.18 and this GHC, adding --semaphore does nothing, and adding it in place of -j8 in ghc-options doubles the build time.\ncabal 3.18 and master are about 6 s faster than the older ones whatever the mode. I haven’t looked into why.\n\nTo give -jN to GHC for dependencies as well as the project’s packages, put it under package * in the project file; --ghc-options on the command line reaches only the project’s own packages. Like the area, it doesn’t change the identity of packages in cabal’s store.",
+    "crumbs": [
+      "Behind the advice",
+      "Jobs, the semaphore and threads"
+    ]
+  },
+  {
+    "objectID": "index.html",
+    "href": "index.html",
+    "title": "Introduction",
+    "section": "",
+    "text": "Find the settings that build a project fastest on this machine: how many jobs, how GHC compiles in parallel, the size of its allocation area, and which linker.\nFour things decide most of how long a build takes, beyond the code itself:\nThe usual advice is to try -j and +RTS -A64m -RTS and “experiment on your own workloads”. cabal-tune does the experiment, for a clean build, a rebuild after an edit, cabal haddock and starting cabal repl, and keeps within the memory you allow it.",
+    "crumbs": [
+      "Introduction"
+    ]
+  },
+  {
+    "objectID": "index.html#a-quick-look",
+    "href": "index.html#a-quick-look",
+    "title": "Introduction",
+    "section": "A quick look",
+    "text": "A quick look\nRun it in a project, with the targets and options you build with:\n$ cabal-tune -O0 -j8 all\nbuilds the project from clean once and reports how much of the time GHC spent collecting garbage, how much memory the build held, and whether GHC compiled in parallel.\n$ cabal-tune --search -O0 -j8 all\nthen repeats the build with other settings, about a dozen builds in all, and says which to use and what they cost in memory. For pandoc on a machine of 24 cores it ended:\nUse -j16, GHC -j8, -A64m, mold:\n  30.5 s against 77.9 s as configured, 61% faster.\n  The largest process grows from 915 MB to 1.5 GB.\n  The most memory held at once goes from 1.4 GB to 2.2 GB.\n\nTo use it for this project on this machine, add to cabal.project.local:\n  if impl(ghc == 9.12.4)\n    jobs: 16\n    program-options\n      ghc-options: -j8 -optl-fuse-ld=mold +RTS -A64m -RTS\nThe faster settings use more memory, sometimes several times more. To keep the search to what you can spare, say how much, such as --max-memory 8g, and it leaves out any settings under which the build used more:\n$ cabal-tune --search --max-memory 8g -O0 -j8 all\nIt can do the same for four other things you wait for: a build from an empty store, as in CI, a rebuild after an edit, haddock, and the repl starting.\n$ cabal-tune --empty-store --search -O0 -j8 all\n$ cabal-tune --rebuild --search -O0 -j8 all\n$ cabal-tune --haddock --search -O0 all\n$ cabal-tune --repl --search -O0 your-package\nEverything from the first argument that isn’t one of cabal-tune’s own options is passed to cabal build. --search compares with the build as you gave it, and for its own builds takes out your -j, --semaphore and any -j in --ghc-options and puts in its own.\nThe tool builds in a directory of its own, dist-newstyle/tune, and never writes to your project files or your sources.",
+    "crumbs": [
+      "Introduction"
+    ]
+  },
+  {
+    "objectID": "index.html#status",
+    "href": "index.html#status",
+    "title": "Introduction",
+    "section": "Status",
+    "text": "Status\nThis is a prototype. It runs on Unix only, because it wraps the compiler in a shell script, and measures memory on Linux only. It has been run on eight projects on one machine: see what it found and its limits.",
+    "crumbs": [
+      "Introduction"
+    ]
+  },
+  {
+    "objectID": "limits.html",
+    "href": "limits.html",
+    "title": "Limits",
+    "section": "",
+    "text": "Each setting tried costs a clean build of the project, and a search about a dozen.\nIt tunes the jobs, GHC’s threads, how GHC compiles in parallel, -A and the linker. Other runtime settings are left as given; of those tried by hand, the collector’s thread count (-qn, -qg) only made builds slower.\nA search from an empty store costs about a dozen builds of everything the project depends on. For pandoc that was 52 minutes. It has been run on one project.\nThe starting points of the search by steps, and the 2% and 5% it goes by, come from one machine of 24 cores. --search-fit leans on them less, but has been run on that machine alone.\nMemory is added up from /proc, so on Linux only. Elsewhere the search runs but --max-memory has nothing to go on. It is sampled five times a second and can miss a peak, so leave some room under the limit.\nA limit on processor time is read from the second version of control groups and, untried, from the first. It hasn’t been run in a container.\nA rebuild is timed after an edit that leaves the module’s interface as it was. What an edit to an interface costs depends on what imports it, and isn’t measured.\nAnother linker is given to GHC as -optl-fuse-ld, which reaches the executables. Tried with mold and gold; lld is untried.\nThe answer is for one machine, one compiler and one set of build options.\nTried with cabal 3.2 to 3.18 and GHC 8.10 to 10.0, on small packages and on cabal and pandoc. It needs a POSIX shell for the script that stands in for the compiler, so not Windows as it stands.",
+    "crumbs": [
+      "Limits"
+    ]
+  },
+  {
+    "objectID": "repl.html",
+    "href": "repl.html",
+    "title": "The repl",
+    "section": "",
+    "text": "There are two ways to run the repl, and the tool times both.\n\nLoading the targets’ modules from source at every start. This is what cabal repl does, and cabal build beforehand doesn’t change it: GHCi doesn’t use the object code a build leaves.\nKeeping object code that GHCi writes for itself, with --repl-options=-fobject-code. The first start compiles every module and is slower. Later starts load the object code and are much faster, and after an edit only what has to be is compiled again, though compiling a module takes longer than loading it from source.\n\nWhich suits depends on how you work, so the tool gives a command line for each. Threads for GHCi and a larger area help both.\n$ cabal-tune --repl --search -O0 Cabal-syntax\n...\nsettings                     time (s)    GC (s)   GC share   largest process   most at once\nas configured                5.5-5.7     1.5      30%        398 MB            680 MB\nrepl -j8, -A64m              2.4         0.2      12%        906 MB            1.2 GB\nrepl -j8, -A32m              2.4         0.3      18%        776 MB            1.0 GB\nrepl -j8, -A128m             2.4         0.1      8%         1.4 GB            1.6 GB\nrepl -j8, -A16m              2.8         0.7      34%        584 MB            865 MB\nrepl -j4, -A32m              2.6-2.8     0.5      24%        624 MB            904 MB\nobjects, first               12.4-12.5   1.8      15%        326 MB            608 MB\nobjects, first -j8, -A64m    4.7         0.3      7%         942 MB            1.2 GB\nobjects, first -j8, -A32m    4.7         0.4      10%        707 MB            999 MB\nobjects, first -j8, -A128m   4.7         0.2      5%         1.4 GB            1.7 GB\nobjects, first -j8, -A16m    5.1-5.3     1.0      21%        542 MB            861 MB\nobjects, first -j4, -A32m    5.3         0.6      12%        535 MB            829 MB\nobjects, later               0.9         0.2      51%        105 MB            336 MB\nobjects, later -j8, -A32m    0.9         0.0      20%        325 MB            202 MB\n\nTwo ways to run the repl:\n\n1. Loading from source at every start, 2.4 s each time (5.6 s as configured):\n     cabal repl --repl-options=-j8 --repl-options=\"+RTS -A32m -RTS\"\n   To have it without the options, put this in a file named .ghci where\n   GHCi starts: the package's directory, or the project's for a multi-repl\n   of several targets. It can't set the area, and without it took 3.2 s:\n     :set -j8\n   Or keep one such file beside the project and name it at each start:\n     cabal repl --repl-options=-ghci-script=/path/to/project/.ghci\n\n2. Keeping object code, 4.7 s the first time (12.5 s as configured) and 0.9 s after that:\n     cabal repl --repl-options=-fobject-code --repl-options=-j8 --repl-options=\"+RTS -A32m -RTS\"\n   To have it without the options, put this in a file named .ghci where\n   GHCi starts: the package's directory, or the project's for a multi-repl\n   of several targets. It can't set the area, and without it took 5.6 s:\n     :set -fobject-code\n     :set -j8\n   Or keep one such file beside the project and name it at each start:\n     cabal repl --repl-options=-ghci-script=/path/to/project/.ghci\n\nThe same threads and area suit both.\nIt starts cabal repl on the targets, tells it to quit as soon as it is ready, and times that. Everything the targets depend on is built by a first start that isn’t timed. Each search tries eight threads for GHCi with a 64 MB area, then the areas either side, then four threads. Before a first start with object code, and before any start from source, the tool removes the object code the repl has written. Without --search it times the three cases as configured.\n:reload after an edit to one module took under 0.1 s by hand from source, with nothing to tune, and isn’t timed.\nThe memory held at once is sampled five times a second, so for a start of under a second it can read low.\nA project file has no setting for the repl alone, so the tool gives command lines and --write writes nothing for it. But options for GHC in a project file reach the repl as well as the build. If the settings from a search of the build are in ghc-options there, the repl already has those, and they are usually close to what a search of the repl finds.\nA .ghci file can hold two of the three settings, the threads and the object code, but it has to be where cabal starts GHCi, and that moves. For one target it is the package’s own directory, and a .ghci at the root of a project of several packages isn’t read. For a multi-repl of several targets it is the project’s directory, and the packages’ own aren’t read. Giving --enable-multi-repl with one target doesn’t get the project’s file read: cabal then starts an ordinary repl, in the package’s directory as before.\nNeither file can hold the area: GHCi rejects :set +RTS -A32m -RTS. So for each way the tool also times the threads without the area and gives the lines for the file.\nA single file beside the project can serve every package if it is named when the repl is started, with -ghci-script and the file’s full path, since GHCi may start in another directory. That is an option to type again, but one that doesn’t change when the settings do. It can’t be done where the project’s path has a space in it: cabal splits --repl-options at spaces and has no way to quote one.",
+    "crumbs": [
+      "Using it",
+      "The repl"
+    ]
+  },
+  {
+    "objectID": "rebuild.html",
+    "href": "rebuild.html",
+    "title": "A rebuild after an edit",
+    "section": "",
+    "text": "$ cabal-tune --rebuild -O0 -j8 all\nbuilds the project, then times cabal build after an edit to one module and says where the time goes:\nA rebuild after an edit to Text.Pandoc.Writers.Powerpoint.Output took 10.9 s:\n  5.4 s for cabal and GHC to find what is up to date\n  3.7 s linking\n  1.8 s compiling the module\nThose are from three rebuilds that each have one more thing to do than the last. The first two parts are the same after any edit.\nNo source file is touched to do this. cabal goes by its own record of the last build of a component, so the tool removes that from its build directory to have cabal run GHC, removes the module’s object code to have GHC compile it again, and removes the executables to have them linked again. That stands for an edit that leaves the module’s interface as it was. An edit that changes the interface has the modules that import it compiled again too, and takes longer. The module is the one with the most object code in the component with the most modules, or the one named with --edit MODULE.\nWith --search it tries threads for GHC with a 64 MB area, and then each other linker it finds on the PATH of mold, lld and gold. For pandoc:\nsettings                      time (s)    GC (s)   GC share   largest process   most at once\nas configured *               10.8-11.0   1.5      13%        513 MB            1.3 GB\n-j8, GHC -j8, -A64m *         10.1-10.4   0.5      5%         1018 MB           1.4 GB\n-j8, GHC -j8, -A64m, mold *   6.6-6.8     0.5      7%         1009 MB           1.5 GB\n-j8, GHC -j8, -A64m, gold     8.5         0.5      5%         1012 MB           1.9 GB\nFor one module the jobs and the area make little difference, and the linker a good deal. Edits that have more modules compiled again gain from the threads as a clean build does: with a quarter of pandoc’s library to compile again, 22.5 s as configured and 12.0 s with -j8, GHC -j8, -A64m.\nA search of the clean build tries one other linker as its last step, the first found of the same three. --write is for the clean build and haddock; the settings of a rebuild search are printed.",
+    "crumbs": [
+      "Using it",
+      "A rebuild after an edit"
+    ]
+  },
+  {
+    "objectID": "empty-store.html",
+    "href": "empty-store.html",
+    "title": "A build from an empty store",
+    "section": "",
+    "text": "$ cabal-tune --empty-store --search -O0 -j8 all\nWithout --empty-store the tool builds what the project depends on once, untimed, into cabal’s store, and then times the project’s own packages. That is the build you wait for at your desk. A build in CI often starts with nothing, and most of its time goes on the dependencies.\nWith --empty-store every timed build starts from an empty store of the tool’s own, in its build directory, so cabal’s store is left alone. For pandoc on a machine of 24 cores it took 280 s as configured and 172 s with:\nThat held 17.7 GB at once, where the build as configured held 3.5 GB, and the tool also offered settings that took 180 s and held 7 GB. Memory is what runs out first in such a build, so give --max-memory.\nThe answer is for the machine the search ran on. To tune a build in CI, run the search there, or on a machine held to as many cores and as much memory as the runner has.\npackage * reaches every package, where program-options reaches only the project’s own. Neither -j nor the area changes the identity of packages in cabal’s store, so adding them doesn’t have the store built again. A linker, if one is recommended, stays under program-options.\nThe two kinds of build can want different settings. For pandoc, four jobs with sixteen threads each was among the fastest for its own packages and among the slowest from an empty store. --write is for a search without --empty-store; with it the settings are printed.",
+    "crumbs": [
+      "Using it",
+      "A build from an empty store"
+    ]
+  },
+  {
+    "objectID": "empty-store.html#a-search-of-pandoc",
+    "href": "empty-store.html#a-search-of-pandoc",
+    "title": "A build from an empty store",
+    "section": "A search of pandoc",
+    "text": "A search of pandoc\nPandoc again, GHC 9.12.4 and cabal 3.16.1.0, with --empty-store: every build starts from nothing and compiles all that pandoc depends on.\n$ cabal-tune --empty-store --search -O0 -j8 all\nsettings                        time (s)      GC (s)   GC share   largest process   most at once\nas configured *                 276.4-284.5   271.3    24%        1.1 GB            3.5 GB\n-j8, GHC -j8, -A64m *           179.9         34.1     4%         1.5 GB            7.0 GB\n-j8 --semaphore, -A64m          214.2         115.8    15%        1.5 GB            4.5 GB\n-j24 --semaphore, -A64m         190.2         145.0    14%        1.7 GB            7.5 GB\n-j8, GHC -j8, -A32m *           181.6         48.6     6%         1.2 GB            5.5 GB\n-j8, GHC -j8, -A128m            180.3         25.1     3%         2.0 GB            10.7 GB\n-j8, GHC -j8, -A16m *           200.1         147.0    17%        1.2 GB            4.2 GB\n-j24, GHC -j24, -A32m *         170.4-173.7   58.1     5%         2.0 GB            17.7 GB\n-j4, GHC -j16, -A32m            241.9         27.9     4%         1.6 GB            4.9 GB\n-j16, GHC -j8, -A32m            185.7         84.1     8%         1.3 GB            7.8 GB\n-j24, GHC -j24, -A32m, mold *   175.7-178.6   65.4     5%         2.0 GB            16.9 GB\n\nUse -j24, GHC -j24, -A32m:\n  172.0 s against 280.5 s as configured, 39% faster.\n  The largest process grows from 1.1 GB to 2.0 GB.\n  The most memory held at once goes from 3.5 GB to 17.7 GB.\n\nOr, to hold less memory, use -j8, GHC -j8, -A64m:\n  179.9 s, 5% slower, holding 7.0 GB at once, 10.8 GB less.\n\nThe gain is 39%, where the same project’s own packages gained 61%. More of the work is in many small packages that cabal already builds side by side.\nMemory is the cost. The fastest settings hold five times what the build as configured does, and the settings 5% behind them hold twice.\nFew jobs with many threads, the best split for pandoc’s own packages, is the worst here that compiles in parallel at all: 241.9 s.\nThe semaphore with every core is 10 s behind eight jobs of eight threads and holds about the same. With eight jobs it holds least of the parallel settings, 4.5 GB, and is 34 s behind.\nThe linker made no difference in a build this long.\nThe search took 52 minutes.",
+    "crumbs": [
+      "Using it",
+      "A build from an empty store"
+    ]
+  },
+  {
+    "objectID": "empty-store.html#the-same-held-to-four-cores",
+    "href": "empty-store.html#the-same-held-to-four-cores",
+    "title": "A build from an empty store",
+    "section": "The same, held to four cores",
+    "text": "The same, held to four cores\nA runner in CI has fewer cores than a desktop. The search above again, with the tool held to four of the 24 cores by taskset, --max-memory 14g, and -j4 as the settings to beat:\n$ taskset -c 0-3 cabal-tune --empty-store --search --max-memory 14g -O0 -j4 all\nsettings                          time (s)      GC (s)   GC share   largest process   most at once\nas configured *                   471.1-471.7   325.3    24%        1.0 GB            2.6 GB\n-j4, GHC -j4, -A64m               421.0         141.3    12%        1.2 GB            4.0 GB\n-j4 --semaphore, -A64m *          424.9         192.3    17%        1.2 GB            3.2 GB\n-j4 --semaphore, -A32m *          440.1         228.7    20%        1.1 GB            2.9 GB\n-j4 --semaphore, -A128m           414.2-415.6   147.8    13%        1.4 GB            3.8 GB\n-j4 --semaphore, -A256m *         407.9-411.5   107.8    10%        1.9 GB            4.4 GB\n-j2 --semaphore, -A128m *         546.0         117.7    14%        1.1 GB            2.0 GB\n-j4 --semaphore, -A128m, mold *   410.3-412.9   144.6    13%        1.4 GB            3.3 GB\n\nUse -j4 --semaphore, -A128m, mold:\n  411.6 s against 471.4 s as configured, 13% faster.\n  The largest process grows from 1.0 GB to 1.4 GB.\n  The most memory held at once goes from 2.6 GB to 3.3 GB.\n\nTo use it for a build of this project from an empty store, on this machine:\n  if impl(ghc == 9.12.4)\n    jobs: 4\n    semaphore: True\n    package *\n      ghc-options: +RTS -A128m -RTS\n    program-options\n      ghc-options: -optl-fuse-ld=mold\n\nThe advice differs in every part from the advice with 24 cores: four jobs, the semaphore, and an area four times the size. The condition on the compiler says nothing about the machine, so the settings from a desktop search are not the settings for a runner.\nThe gain is 13%, where 24 cores gained 39%. Four packages at once keep four cores busy for most of the build, so there is little parallelism to add. What there is to gain is the time collecting garbage, a quarter of the build as configured and a tenth with -A256m.\nThe semaphore was the advice for the first time. Four jobs of four threads each is sixteen threads for four cores. The semaphore’s four threads in all came within noise of that, 424.9 s against 421.0 s, and held 0.8 GB less.\nTwo jobs cost 130 s. Fewer jobs than cores is the one thing not to do.\nNothing came near the memory limit. The most held at once was 4.4 GB.\nThe search took 96 minutes, about seven for each build.",
+    "crumbs": [
+      "Using it",
+      "A build from an empty store"
+    ]
+  },
+  {
+    "objectID": "search.html",
+    "href": "search.html",
+    "title": "Searching the build",
+    "section": "",
+    "text": "$ cabal-tune --search -O0 -j8 all\nbuilds the project as you gave it, then again about a dozen times with other settings, and says which to use and what they cost in memory.\nEverything from the first argument that isn’t one of cabal-tune’s own options is passed to cabal build, so give the targets and the options you build with. The search compares with the build as you gave it, and for its own builds takes out your -j, --semaphore and any -j in --ghc-options and puts in its own.\nWhat the project depends on is built first, into cabal’s store, and isn’t timed. For a build that starts with nothing, see a build from an empty store.",
+    "crumbs": [
+      "Using it",
+      "Searching the build"
+    ]
+  },
+  {
+    "objectID": "search.html#reading-the-result",
+    "href": "search.html#reading-the-result",
+    "title": "Searching the build",
+    "section": "Reading the result",
+    "text": "Reading the result\nA search ends with a table of what it tried and then its advice. For pandoc on a machine of 24 cores:\nsettings                       time (s)    GC (s)   GC share   largest process   most at once\nas configured *                77.8-78.0   7.6      11%        915 MB            1.4 GB\n-j8, GHC -j8, -A64m            34.2        2.0      8%         1.5 GB            2.2 GB\n-j8 --semaphore, -A64m         37.7        3.2      11%        1.6 GB            2.0 GB\n-j8, GHC -j8, -A32m *          34.8        2.7      10%        1.3 GB            1.7 GB\n-j16, GHC -j8, -A64m *         33.7        2.0      8%         1.6 GB            2.1 GB\n-j16, GHC -j8, -A64m, mold *   30.3-30.6   2.0      9%         1.5 GB            2.2 GB\n\n* no other settings were both faster and held less memory at once.\n\nUse -j16, GHC -j8, -A64m, mold:\n  30.5 s against 77.9 s as configured, 61% faster.\n  The largest process grows from 915 MB to 1.5 GB.\n  The most memory held at once goes from 1.4 GB to 2.2 GB.\n\n\n\n\n\n\n\nColumn\n\n\n\n\n\nsettings\n-j16, GHC -j8 is 16 jobs for cabal and 8 threads for each GHC. --semaphore is cabal’s semaphore. -A64m is the allocation area. A name such as mold is the linker.\n\n\ntime\nOf cabal build. A range where the settings were built more than once.\n\n\nGC, GC share\nThe time every GHC process spent collecting garbage, and that as a share of the time they ran for.\n\n\nlargest process\nThe most memory any one GHC process held.\n\n\nmost at once\nThe most memory all the build’s processes held at the same moment. This is what a machine has to have.\n\n\n\nA star marks the settings that are the trade-offs worth choosing among. No other settings were both faster than a starred row and held less memory.\nThe advice is the settings that held the least memory among those it can’t tell from the fastest. Where other settings took no more than 5% longer and held a fifth less memory or better, it gives those as well, as a lighter choice.\nUnder the advice are the lines to add to a project file. See using the settings.",
+    "crumbs": [
+      "Using it",
+      "Searching the build"
+    ]
+  },
+  {
+    "objectID": "search.html#keeping-within-the-memory-you-have",
+    "href": "search.html#keeping-within-the-memory-you-have",
+    "title": "Searching the build",
+    "section": "Keeping within the memory you have",
+    "text": "Keeping within the memory you have\nThe faster settings use more memory, sometimes several times more. To keep the search to what you can spare, say how much:\n$ cabal-tune --search --max-memory 8g -O0 -j8 all\nleaves out any settings under which the build held more than 8 GB at once. If nothing fits, the search goes on to smaller areas and fewer jobs until something does.",
+    "crumbs": [
+      "Using it",
+      "Searching the build"
+    ]
+  },
+  {
+    "objectID": "search.html#options",
+    "href": "search.html#options",
+    "title": "Searching the build",
+    "section": "Options",
+    "text": "Options\n\n--search: try other numbers of jobs and of threads for GHC, GHC compiling in parallel by cabal’s semaphore or with threads of its own, larger allocation areas, and another linker if one is installed.\n--search-fit: the same, but for the jobs and the threads fit a surface to seven builds spread over both and build where it expects the fastest, in place of starting from eight of each. A few builds more.\n--empty-store: time the build from an empty store, with all that the project depends on, as a build in CI is. Each build then takes much longer. The settings tried reach those packages too, and the ones recommended go under package *. See a build from an empty store.\n--rebuild: time cabal build after an edit to one module of a project that is built, and say where the time goes. With a search, try threads, an area and other linkers. See a rebuild after an edit.\n--edit MODULE: with --rebuild, the module edited. The default is the one with the most object code in the component with the most modules.\n--haddock: time cabal haddock in place of cabal build, and with a search try threads and areas for haddock. See haddock.\n--repl: time cabal repl starting, and with a search try threads and areas for GHCi. See the repl.\n--search-area: try larger allocation areas only, leaving the jobs and the rest as the arguments have them.\n--max-memory SIZE: leave out settings under which the build held more than this at once, such as 8g or 6000m. If nothing fits, the search goes on to smaller areas and fewer jobs until something does.\n--runs N: builds per setting. The default is 1, or 2 for the first of --search-area and throughout with --rebuild, --haddock and --repl, which take seconds, and 3 where the build itself takes under ten seconds.\n--sizes A,B,...: with --search-area, the areas to try, in megabytes, smallest first. All of them are tried. Without this option the areas are 16, 32, 64, 128 and 256, stopping once two in a row are no faster than an area that was.\n--with-ghc GHC: the compiler, if the tool can’t find the one the project builds with. cabal’s own -w and --with-compiler among its arguments do the same.\n--work-dir DIR: where to build. The default is dist-newstyle/tune in the project.\n--write or --write-to FILE: with a search, write the settings to a file in the project’s directory, cabal.tune.config unless named, and say how to import it. Without this option the settings are printed, as those of a search of a rebuild or of the repl always are.",
+    "crumbs": [
+      "Using it",
+      "Searching the build"
+    ]
+  },
+  {
+    "objectID": "search.html#when-a-parallel-build-isnt-one",
+    "href": "search.html#when-a-parallel-build-isnt-one",
+    "title": "Searching the build",
+    "section": "When a parallel build isn’t one",
+    "text": "When a parallel build isn’t one\nIt looks at what cabal hands each GHC and at the warnings of both, and says so when a build that asks for parallel compilation doesn’t get it:\n\nWith -jN alone, GHC compiles one module at a time.\nWith --semaphore and -jN in ghc-options, the semaphore is ignored.\nWith a cabal and a GHC that speak different versions of the semaphore protocol, the semaphore is refused and GHC compiles one module at a time. cabal 3.12 to 3.16 and GHC 9.8 to 9.14.1 speak the first version; cabal 3.18 and later, and GHCs with a Semaphore version line in ghc --info, speak the second.\n\nThe timings behind these are in jobs, the semaphore and GHC’s own threads.",
+    "crumbs": [
+      "Using it",
+      "Searching the build"
+    ]
+  },
+  {
+    "objectID": "search.html#when-builds-fail",
+    "href": "search.html#when-builds-fail",
+    "title": "Searching the build",
+    "section": "When builds fail",
+    "text": "When builds fail\nA build that fails under some settings only rules those settings out, and the search goes on. It ends with a note of how many builds failed and what the first said. Compiling in parallel can make a build fail now and then that never fails one module at a time: see what it found.",
+    "crumbs": [
+      "Using it",
+      "Searching the build"
+    ]
+  },
+  {
+    "objectID": "area.html",
+    "href": "area.html",
+    "title": "Why GHC’s own setting falls short",
+    "section": "",
+    "text": "GHC is built to run with -H, which sizes the allocation area after every collection. The runtime’s source (rts/sm/GC.c and rts/sm/Storage.c) and a count of what GHC allocates between collections on builds of the cabal repository agree:\n\nThe allowance is twice the live data, less what the next collection needs. At -O0 there are only 100 to 250 MB live, which leaves an area of 15 to 75 MB with one module at a time, and the 4 MB minimum when the heap is at its largest.\nThe allowance is divided equally between GHC’s threads, busy or not, and a collection starts as soon as one thread’s part is full. With eight modules at once the whole process allocates only 4 to 20 MB between collections.\n-A is per thread, and from 16 MB the runtime hands the area out in 4 MB chunks, so a busy thread can take more than its share. That is why -A gains so much more with parallel compilation.\nGiving -H a size makes no difference up to GHC 10.0. A bare -H turns on an automatic mode that replaces the size at the first major collection, and the built-in -H can’t be turned off: -H0 is rejected as out of range.\nGHC’s development branch accepts -H0 since October 2026, so there a fixed size can be tried. On a nightly, with eight modules at once, -H0 -H2g builds in 30.3 s and -H0 -H1g -A16m in 29.0 s, against 34.1 s as configured and 27.5 s for -A64m. The fixed sizes hold the whole 2 GB or 1 GB; -A64m holds 0.9 GB. So -A is still the setting to tune.",
+    "crumbs": [
+      "Behind the advice",
+      "Why GHC's own setting falls short"
+    ]
+  },
+  {
+    "objectID": "install.html",
+    "href": "install.html",
+    "title": "Getting started",
+    "section": "",
+    "text": "It isn’t on Hackage. From a checkout of the repository:\n$ git clone https://github.com/cabalism/cabal-tune\n$ cd cabal-tune\n$ cabal install\nThat puts the executable where cabal installs them, which has to be on the path. cabal path --installdir says where that is.",
+    "crumbs": [
+      "Getting started"
+    ]
+  },
+  {
+    "objectID": "install.html#installing",
+    "href": "install.html#installing",
+    "title": "Getting started",
+    "section": "",
+    "text": "It isn’t on Hackage. From a checkout of the repository:\n$ git clone https://github.com/cabalism/cabal-tune\n$ cd cabal-tune\n$ cabal install\nThat puts the executable where cabal installs them, which has to be on the path. cabal path --installdir says where that is.",
+    "crumbs": [
+      "Getting started"
+    ]
+  },
+  {
+    "objectID": "install.html#what-is-needed",
+    "href": "install.html#what-is-needed",
+    "title": "Getting started",
+    "section": "What is needed",
+    "text": "What is needed\n\n\n\n\n\n\n\nGHC\n9.6 to 10.0 to build the tool. The project it tunes can use another.\n\n\ncabal\nAny from 3.2. Settings under a condition on the compiler, and the file --write makes, need 3.8. The semaphore needs 3.12 and GHC 9.8.\n\n\nLinux\nFor the memory figures, which are read from /proc. Elsewhere on Unix a search runs but --max-memory has nothing to go on.\n\n\nA POSIX shell\nFor the script that stands in for the compiler. So not Windows as it stands.",
+    "crumbs": [
+      "Getting started"
+    ]
+  },
+  {
+    "objectID": "install.html#how-cabal-finds-it",
+    "href": "install.html#how-cabal-finds-it",
+    "title": "Getting started",
+    "section": "How cabal finds it",
+    "text": "How cabal finds it\nWhen cabal is asked for a command it doesn’t have, such as cabal tune, it looks on the path for an executable named cabal-tune and runs it with the rest of the arguments. It tells the executable where cabal itself is with the CABAL_EXTERNAL_CABAL_PATH environment variable, and the tool uses that cabal for every build. Run by its own name, cabal-tune uses the cabal on the path.",
+    "crumbs": [
+      "Getting started"
+    ]
+  },
+  {
+    "objectID": "install.html#a-first-run",
+    "href": "install.html#a-first-run",
+    "title": "Getting started",
+    "section": "A first run",
+    "text": "A first run\nIn a project, with the targets and options you build with:\n$ cabal-tune -O0 -j8 all\nbuilds once from clean and says how much of the time GHC spent collecting garbage, how much memory the build held, and whether GHC compiled in parallel. Nothing is searched and nothing is recommended. Go on to searching the build.\nThe tool builds in a directory of its own, dist-newstyle/tune, and never writes to your project files or your sources.",
+    "crumbs": [
+      "Getting started"
+    ]
+  },
+  {
+    "objectID": "haddock.html",
+    "href": "haddock.html",
+    "title": "Haddock",
+    "section": "",
+    "text": "None of the build’s settings reach haddock: not -j in ghc-options, not the area, not the semaphore. Haddock takes its own, through haddock-options, and with them runs in about half the time.\n$ cabal-tune --haddock --search -O0 Cabal\nBuilding and documenting once first, untimed.\nas configured: 7.4 s\nhaddock -j4, -A64m: 4.0 s\nhaddock -j4, -A32m: 4.0 s\nhaddock -j4, -A128m: 4.0 s\nhaddock -j4, -A16m: 4.5 s\nhaddock -j8, -A32m: 4.1 s\nas configured: 7.4 s\n\nUse haddock -j4, -A32m:\n  4.0 s against 7.4 s as configured, 45% faster.\n  The largest process grows from 531 MB to 584 MB.\n  The most memory held at once goes from 820 MB to 872 MB.\n\nTo use it for this project on this machine, add to cabal.project.local:\n  program-options\n    haddock-options: --optghc=-j4 +RTS -A32m -RTS\nIt builds and documents everything once, untimed, and then times cabal haddock on the targets, which documents them again each time. The search tries four threads for the GHC inside haddock with a 64 MB area, then the areas either side, then eight threads, and with --max-memory goes on to smaller areas and fewer threads when nothing fits. cabal’s own -j is left as you gave it. --search-area tries areas only.\nWith --write the settings for the build and for haddock go in the same file, each under a line that names it and its compiler, and a search of one leaves the other’s as they were:\n-- cabal-tune: build ghc-10.0.0.20261109\nif impl(ghc == 10.0.0.20261109)\n  jobs: 8\n  program-options\n    ghc-options: -j8 +RTS -A32m -RTS\n-- cabal-tune: haddock ghc-10.0.0.20261109\nif impl(ghc == 10.0.0.20261109)\n  program-options\n    haddock-options: --optghc=-j4 +RTS -A32m -RTS\nA change to haddock-options takes effect at once, unlike one to ghc-options, and the first cabal haddock after it documents the project’s other packages again.",
+    "crumbs": [
+      "Using it",
+      "Haddock"
+    ]
+  },
+  {
+    "objectID": "settings.html",
+    "href": "settings.html",
+    "title": "Using the settings",
+    "section": "",
+    "text": "The setting it recommends goes in cabal.project.local, or under program-default-options in cabal’s configuration file to apply to every project. Neither changes the identity of packages in cabal’s store. Don’t use the GHCRTS environment variable: it applies to every Haskell program you run.\nThe tool doesn’t write to the project’s own files. It prints the settings to add to cabal.project.local, or with --write writes a file of its own, to be imported with a line there:\nimport: cabal.tune.config\nEither way, cabal configure writes cabal.project.local afresh. It keeps the old one as cabal.project.local~, but the settings or the import are gone from the new one until you put them back. Its --enable-append doesn’t help: it refuses a file that has an import or a condition in it.\nThe settings are under a condition on the compiler they were found with, in the file and as printed, because what suits one compiler can be far from what suits another:\n-- cabal-tune: build ghc-9.12.4\nif impl(ghc == 9.12.4)\n  jobs: 8\n  program-options\n    ghc-options: -j8 +RTS -A32m -RTS\nThe file keeps a part for each compiler searched with, so a search with another adds to it, and a build with a compiler that hasn’t been searched gets no settings from it. cabal has conditions in project files from 3.8; with an older cabal the settings are printed without one.\nThe settings are for one machine, so keep the file out of version control and the import out of cabal.project, where a missing file is an error for everyone else. Imports need cabal 3.8 or later.\nA changed setting has no effect in a build directory that cabal has already configured. cabal leaves -j and runtime options out of what it compares when deciding whether to configure a package again, which is why they don’t change package identities, and it goes on using the values from last time. Run cabal clean after adding, changing or removing them.",
+    "crumbs": [
+      "Using it",
+      "Using the settings"
+    ]
+  }
+]

@@ -1,0 +1,4 @@
+/* The first column of an option or field table is a name, kept on one line. */
+td:first-child code {
+  white-space: nowrap;
+}
