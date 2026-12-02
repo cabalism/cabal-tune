@@ -24,9 +24,11 @@ differences of a second or less as nothing.
 - Seven wanted eight threads for GHC and 8 or 16 jobs for cabal. Futhark, one
   large package, wanted 4 jobs and 16 threads.
 - mold was advised where executables are linked, and gained up to 3 s.
-- The semaphore was never the advice. Where the compiler has one it was 1 to
-  5 s behind GHC's own threads. For persistent it was offered as the lighter
-  choice, 4% slower at half the memory.
+- The semaphore was never the advice here. Where the compiler has one it was
+  1 to 5 s behind GHC's own threads. For persistent it was offered as the
+  lighter choice, 4% slower at half the memory. Held to four cores and
+  building from an empty store, it was the advice, see
+  [A build from an empty store](empty-store.qmd).
 - Several of the projects are at commits a year or two old, built with the
   newest compiler their dependencies then allowed. hledger and servant are
   parts of those projects, the whole failing to build on a dependency.

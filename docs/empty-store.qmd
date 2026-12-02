@@ -92,3 +92,52 @@ Or, to hold less memory, use -j8, GHC -j8, -A64m:
   settings, 4.5 GB, and is 34 s behind.
 - The linker made no difference in a build this long.
 - The search took 52 minutes.
+
+## The same, held to four cores
+
+A runner in CI has fewer cores than a desktop. The search above again, with
+the tool held to four of the 24 cores by `taskset`, `--max-memory 14g`, and
+`-j4` as the settings to beat:
+
+```
+$ taskset -c 0-3 cabal-tune --empty-store --search --max-memory 14g -O0 -j4 all
+settings                          time (s)      GC (s)   GC share   largest process   most at once
+as configured *                   471.1-471.7   325.3    24%        1.0 GB            2.6 GB
+-j4, GHC -j4, -A64m               421.0         141.3    12%        1.2 GB            4.0 GB
+-j4 --semaphore, -A64m *          424.9         192.3    17%        1.2 GB            3.2 GB
+-j4 --semaphore, -A32m *          440.1         228.7    20%        1.1 GB            2.9 GB
+-j4 --semaphore, -A128m           414.2-415.6   147.8    13%        1.4 GB            3.8 GB
+-j4 --semaphore, -A256m *         407.9-411.5   107.8    10%        1.9 GB            4.4 GB
+-j2 --semaphore, -A128m *         546.0         117.7    14%        1.1 GB            2.0 GB
+-j4 --semaphore, -A128m, mold *   410.3-412.9   144.6    13%        1.4 GB            3.3 GB
+
+Use -j4 --semaphore, -A128m, mold:
+  411.6 s against 471.4 s as configured, 13% faster.
+  The largest process grows from 1.0 GB to 1.4 GB.
+  The most memory held at once goes from 2.6 GB to 3.3 GB.
+
+To use it for a build of this project from an empty store, on this machine:
+  if impl(ghc == 9.12.4)
+    jobs: 4
+    semaphore: True
+    package *
+      ghc-options: +RTS -A128m -RTS
+    program-options
+      ghc-options: -optl-fuse-ld=mold
+```
+
+- The advice differs in every part from the advice with 24 cores: four
+  jobs, the semaphore, and an area four times the size. The condition on
+  the compiler says nothing about the machine, so the settings from a
+  desktop search are not the settings for a runner.
+- The gain is 13%, where 24 cores gained 39%. Four packages at once keep
+  four cores busy for most of the build, so there is little parallelism to
+  add. What there is to gain is the time collecting garbage, a quarter of
+  the build as configured and a tenth with `-A256m`.
+- The semaphore was the advice for the first time. Four jobs of four
+  threads each is sixteen threads for four cores. The semaphore's four
+  threads in all came within noise of that, 424.9 s against 421.0 s, and
+  held 0.8 GB less.
+- Two jobs cost 130 s. Fewer jobs than cores is the one thing not to do.
+- Nothing came near the memory limit. The most held at once was 4.4 GB.
+- The search took 96 minutes, about seven for each build.
