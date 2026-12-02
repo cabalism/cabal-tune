@@ -2,7 +2,13 @@ project:
   type: website
 
 website:
-  title: cabal-tune
+  title: cabal tune
+  description: >-
+    A cabal external command that gets the mixture right for a faster cabal
+    build: how many packages and modules to compile at once, found by
+    timing builds of your project on your machine
+  site-url: https://cabalism.github.io/cabal-tune/
+  open-graph: true
   repo-url: https://github.com/cabalism/cabal-tune
   repo-subdir: docs
   repo-actions: [source, issue]
