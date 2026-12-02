@@ -20,10 +20,7 @@ Four things decide most of how long a build takes, beyond the code itself:
 - The linker. After an edit to one module, linking can take longer than
   compiling.
 
-The usual advice, as in [Quick tips for fast iteration in
-Haskell](https://blog.haskell.org/quick-tips-for-fast-iteration-in-haskell/#tuning-ghc-s-runtime-options)
-on the Haskell blog, is to use a fast project and to "experiment on your own
-workloads":
+The usual advice comes down to a fast project along these lines:
 
 ```{.cabal filename="cabal.fast.project"}
 import: cabal.project
@@ -39,6 +36,70 @@ optimization: False
 jobs: 6
 semaphore: True
 ```
+
+::: {.callout-note collapse="true"}
+## Experiment and Measure
+
+That file is from [Quick tips for fast iteration in
+Haskell](https://blog.haskell.org/quick-tips-for-fast-iteration-in-haskell/#tuning-ghc-s-runtime-options)
+on the Haskell blog, which says to "experiment on your own workloads". The
+advice is older than that post, and every telling of it ends the same way,
+with the measuring left to the reader.
+
+> Within reason, more memory for heap space means less garbage collection
+> for GHC, which means less compilation time. [...] If it says you're using
+> more than 20% of total time in garbage collecting, then more memory might
+> help [...] Increasing the default allocation area size used by the
+> compiler's RTS might also help [...] As soon as GHC plus its "fellow
+> citizens" (other processes on your machine) start using more than the real
+> memory on your machine, and the machine starts "thrashing," the party is
+> over.
+
+From the GHC User's Guide, [Sooner: producing a program more
+quickly](https://downloads.haskell.org/ghc/latest/docs/users_guide/hints.html#sooner-producing-a-program-more-quickly).
+
+> `--ghc-options="-j +RTS -A128m -n2m -RTS"` to use multiple CPU cores and
+> make GHC spend substantially less time doing garbage collection [...]
+> Overall, fiddling with GC gives us almost 25% reduction of compilation
+> time in the best case.
+
+From Andrzej Rybczak, [How to reduce compilation times of Haskell
+projects](http://rybczak.net/2016/03/26/how-to-reduce-compilation-times-of-haskell-projects/),
+2016, with GHC 7.10.
+
+> `cabal new-build clash-ghc --ghc-options="+RTS -qn8 -A32M -RTS
+> -j{GHC_THREADS}" -j{CABAL_THREADS}` [...] Benchmarking the effect of these
+> setting different values for these options would be a blog post on its
+> own. Really, you want to check the productivity number by running GHC
+> with `+RTS -s -RTS` to check how/if RTS parameters improve compiler
+> performance.
+
+From QBayLogic, [Haskell compilation
+benchmark](https://qbaylogic.github.io/benchmark-compilation/), with GHC
+8.4.
+
+> In practice, you can simply pass `-j --semaphore` when building with
+> `cabal` (or include `jobs: $ncpus`, `semaphore: True` in `cabal.project`)
+> [...] The compilation of the "top" package can be especially problematic,
+> as `cabal`'s default behaviour is to always use `--ghc-options=-j1`. [...]
+> a 22% wall-clock time speedup in compiling `lens` (118s vs 152s) [...] a
+> 29% wall-clock time speedup in compiling `pandoc` (556s vs 788s).
+
+From Matthew Pickering, Sam Derbyshire and Adam Gundry, [Reducing Haskell
+parallel build times using
+semaphores](https://www.well-typed.com/blog/2023/08/reducing-haskell-parallel-build-times/),
+Well-Typed, 2023.
+
+> In our experience, however, simply tuning the garbage collection
+> allocation size is a great first step if your computer is somewhat
+> recent. [...] We'll use an allocation area of 64MB, but do experiment on
+> your own workloads.
+
+From Tom Ellis and Laurent P. René de Cotret, [Quick tips for fast
+iteration in
+Haskell](https://blog.haskell.org/quick-tips-for-fast-iteration-in-haskell/#tuning-ghc-s-runtime-options),
+the Haskell blog, 2026.
+:::
 
 `cabal-tune` does the experiment, for a clean build, a rebuild after an
 edit, `cabal haddock` and starting `cabal repl`, and keeps within the memory
