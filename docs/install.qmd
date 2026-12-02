@@ -7,10 +7,10 @@ title: Getting started
 It isn't on Hackage. From a checkout of the
 [repository](https://github.com/cabalism/cabal-tune):
 
-```
-$ git clone https://github.com/cabalism/cabal-tune
-$ cd cabal-tune
-$ cabal install
+```{.default .console}
+git clone https://github.com/cabalism/cabal-tune
+cd cabal-tune
+cabal install
 ```
 
 That puts the executable where cabal installs them, which has to be on the
@@ -38,8 +38,8 @@ the path.
 
 In a project, with the targets and options you build with:
 
-```
-$ cabal-tune -O0 -j8 all
+```{.default .console}
+cabal-tune -O0 -j8 all
 ```
 
 builds once from clean and says how much of the time GHC spent collecting

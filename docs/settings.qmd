@@ -12,7 +12,7 @@ The tool doesn't write to the project's own files. It prints the settings to
 add to `cabal.project.local`, or with `--write` writes a file of its own, to
 be imported with a line there:
 
-```
+```default
 import: cabal.tune.config
 ```
 
@@ -25,7 +25,7 @@ The settings are under a condition on the compiler they were found with, in
 the file and as printed, because what suits one compiler can be far from what
 suits another:
 
-```
+```default
 -- cabal-tune: build ghc-9.12.4
 if impl(ghc == 9.12.4)
   jobs: 8

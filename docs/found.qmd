@@ -38,7 +38,7 @@ differences of a second or less as nothing.
 Parallel builds of ghcup-hs with GHC 9.12.4 fail now and then, with errors
 such as:
 
-```
+```{.default .output}
 libHSghc-prim-0.13.0-ec11-ghc9.12.4.so: withBinaryFile: invalid argument (Bad file descriptor)
 ```
 
@@ -53,8 +53,11 @@ the other seven projects failed.
 
 On pandoc, GHC 9.12.4, cabal 3.16.1.0, 24 cores and 61 GB:
 
+```{.default .console}
+cabal-tune --search -O0 -j8 all
 ```
-$ cabal-tune --search -O0 -j8 all
+
+```{.default .output}
 Building once first, untimed.
 as configured: 77.8 s
 -j8, GHC -j8, -A64m: 34.2 s

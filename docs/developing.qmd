@@ -4,9 +4,9 @@ title: Developing
 
 ## Tests
 
-```
-$ cabal test unit
-$ cabal test smoke
+```{.default .console}
+cabal test unit
+cabal test smoke
 ```
 
 `unit` covers the parts that need no build: the options, choosing among
@@ -24,14 +24,14 @@ nine minutes.
 The site is made with [Quarto](https://quarto.org). From the root of the
 repository:
 
-```
-$ quarto preview docs
+```{.default .console}
+quarto preview docs
 ```
 
 shows it and follows changes, and
 
-```
-$ quarto render docs
+```{.default .console}
+quarto render docs
 ```
 
 writes it to `docs/_site`.

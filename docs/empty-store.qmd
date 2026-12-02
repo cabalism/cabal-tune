@@ -2,8 +2,8 @@
 title: A build from an empty store
 ---
 
-```
-$ cabal-tune --empty-store --search -O0 -j8 all
+```{.default .console}
+cabal-tune --empty-store --search -O0 -j8 all
 ```
 
 Without `--empty-store` the tool builds what the project depends on once,
@@ -15,7 +15,7 @@ With `--empty-store` every timed build starts from an empty store of the
 tool's own, in its build directory, so cabal's store is left alone. For
 pandoc on a machine of 24 cores it took 280 s as configured and 172 s with:
 
-```
+```default
 if impl(ghc == 9.12.4)
   jobs: 24
   package *
@@ -56,8 +56,11 @@ among the slowest from an empty store. `--write` is for a search without
 Pandoc again, GHC 9.12.4 and cabal 3.16.1.0, with `--empty-store`: every
 build starts from nothing and compiles all that pandoc depends on.
 
+```{.default .console}
+cabal-tune --empty-store --search -O0 -j8 all
 ```
-$ cabal-tune --empty-store --search -O0 -j8 all
+
+```{.default .output}
 settings                        time (s)      GC (s)   GC share   largest process   most at once
 as configured *                 276.4-284.5   271.3    24%        1.1 GB            3.5 GB
 -j8, GHC -j8, -A64m *           179.9         34.1     4%         1.5 GB            7.0 GB
@@ -99,8 +102,11 @@ A runner in CI has fewer cores than a desktop. The search above again, with
 the tool held to four of the 24 cores by `taskset`, `--max-memory 14g`, and
 `-j4` as the settings to beat:
 
+```{.default .console}
+taskset -c 0-3 cabal-tune --empty-store --search --max-memory 14g -O0 -j4 all
 ```
-$ taskset -c 0-3 cabal-tune --empty-store --search --max-memory 14g -O0 -j4 all
+
+```{.default .output}
 settings                          time (s)      GC (s)   GC share   largest process   most at once
 as configured *                   471.1-471.7   325.3    24%        1.0 GB            2.6 GB
 -j4, GHC -j4, -A64m               421.0         141.3    12%        1.2 GB            4.0 GB

@@ -2,3 +2,15 @@
 td:first-child code {
   white-space: nowrap;
 }
+
+/* A console block holds commands alone, one a line, shown with a prompt
+   that the copy button and a selection leave out. */
+pre.console code > span::before {
+  content: "$ ";
+  user-select: none;
+}
+
+/* Output isn't for copying. */
+.code-copy-outer-scaffold:has(pre.output) > .code-copy-button {
+  display: none;
+}

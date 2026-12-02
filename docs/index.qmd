@@ -29,23 +29,23 @@ within the memory you allow it.
 
 Run it in a project, with the targets and options you build with:
 
-```
-$ cabal-tune -O0 -j8 all
+```{.default .console}
+cabal-tune -O0 -j8 all
 ```
 
 builds the project from clean once and reports how much of the time GHC spent
 collecting garbage, how much memory the build held, and whether GHC compiled
 in parallel.
 
-```
-$ cabal-tune --search -O0 -j8 all
+```{.default .console}
+cabal-tune --search -O0 -j8 all
 ```
 
 then repeats the build with other settings, about a dozen builds in all, and
 says which to use and what they cost in memory. For pandoc on a machine of 24
 cores it ended:
 
-```
+```{.default .output}
 Use -j16, GHC -j8, -A64m, mold:
   30.5 s against 77.9 s as configured, 61% faster.
   The largest process grows from 915 MB to 1.5 GB.
@@ -62,18 +62,18 @@ The faster settings use more memory, sometimes several times more. To keep
 the search to what you can spare, say how much, such as `--max-memory 8g`,
 and it leaves out any settings under which the build used more:
 
-```
-$ cabal-tune --search --max-memory 8g -O0 -j8 all
+```{.default .console}
+cabal-tune --search --max-memory 8g -O0 -j8 all
 ```
 
 It can do the same for four other things you wait for: a build from an empty
 store, as in CI, a rebuild after an edit, haddock, and the repl starting.
 
-```
-$ cabal-tune --empty-store --search -O0 -j8 all
-$ cabal-tune --rebuild --search -O0 -j8 all
-$ cabal-tune --haddock --search -O0 all
-$ cabal-tune --repl --search -O0 your-package
+```{.default .console}
+cabal-tune --empty-store --search -O0 -j8 all
+cabal-tune --rebuild --search -O0 -j8 all
+cabal-tune --haddock --search -O0 all
+cabal-tune --repl --search -O0 your-package
 ```
 
 Everything from the first argument that isn't one of `cabal-tune`'s own

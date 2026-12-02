@@ -6,8 +6,11 @@ None of the build's settings reach haddock: not `-j` in `ghc-options`, not
 the area, not the semaphore. Haddock takes its own, through
 `haddock-options`, and with them runs in about half the time.
 
+```{.default .console}
+cabal-tune --haddock --search -O0 Cabal
 ```
-$ cabal-tune --haddock --search -O0 Cabal
+
+```{.default .output}
 Building and documenting once first, untimed.
 as configured: 7.4 s
 haddock -j4, -A64m: 4.0 s
@@ -38,7 +41,7 @@ With `--write` the settings for the build and for haddock go in the same
 file, each under a line that names it and its compiler, and a search of one
 leaves the other's as they were:
 
-```
+```default
 -- cabal-tune: build ghc-10.0.0.20261109
 if impl(ghc == 10.0.0.20261109)
   jobs: 8

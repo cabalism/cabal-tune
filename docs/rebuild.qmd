@@ -2,14 +2,14 @@
 title: A rebuild after an edit
 ---
 
-```
-$ cabal-tune --rebuild -O0 -j8 all
+```{.default .console}
+cabal-tune --rebuild -O0 -j8 all
 ```
 
 builds the project, then times `cabal build` after an edit to one module and
 says where the time goes:
 
-```
+```{.default .output}
 A rebuild after an edit to Text.Pandoc.Writers.Powerpoint.Output took 10.9 s:
   5.4 s for cabal and GHC to find what is up to date
   3.7 s linking
@@ -31,7 +31,7 @@ component with the most modules, or the one named with `--edit MODULE`.
 With `--search` it tries threads for GHC with a 64 MB area, and then each
 other linker it finds on the `PATH` of mold, lld and gold. For pandoc:
 
-```
+```{.default .output}
 settings                      time (s)    GC (s)   GC share   largest process   most at once
 as configured *               10.8-11.0   1.5      13%        513 MB            1.3 GB
 -j8, GHC -j8, -A64m *         10.1-10.4   0.5      5%         1018 MB           1.4 GB

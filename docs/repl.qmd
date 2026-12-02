@@ -16,8 +16,11 @@ There are two ways to run the repl, and the tool times both.
 Which suits depends on how you work, so the tool gives a command line for
 each. Threads for GHCi and a larger area help both.
 
+```{.default .console}
+cabal-tune --repl --search -O0 Cabal-syntax
 ```
-$ cabal-tune --repl --search -O0 Cabal-syntax
+
+```{.default .output}
 ...
 settings                     time (s)    GC (s)   GC share   largest process   most at once
 as configured                5.5-5.7     1.5      30%        398 MB            680 MB

@@ -2,8 +2,8 @@
 title: Searching the build
 ---
 
-```
-$ cabal-tune --search -O0 -j8 all
+```{.default .console}
+cabal-tune --search -O0 -j8 all
 ```
 
 builds the project as you gave it, then again about a dozen times with other
@@ -24,7 +24,7 @@ timed. For a build that starts with nothing, see
 A search ends with a table of what it tried and then its advice. For pandoc
 on a machine of 24 cores:
 
-```
+```{.default .output}
 settings                       time (s)    GC (s)   GC share   largest process   most at once
 as configured *                77.8-78.0   7.6      11%        915 MB            1.4 GB
 -j8, GHC -j8, -A64m            34.2        2.0      8%         1.5 GB            2.2 GB
@@ -65,8 +65,8 @@ Under the advice are the lines to add to a project file. See
 The faster settings use more memory, sometimes several times more. To keep
 the search to what you can spare, say how much:
 
-```
-$ cabal-tune --search --max-memory 8g -O0 -j8 all
+```{.default .console}
+cabal-tune --search --max-memory 8g -O0 -j8 all
 ```
 
 leaves out any settings under which the build held more than 8 GB at once.
