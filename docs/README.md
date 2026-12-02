@@ -23,6 +23,12 @@ Output created: _site/index.html
 
 `docs/_site` is ignored on `main`, so it survives a change of branch.
 
+`cabal.xml` is the Cabal syntax definition from KDE's syntax-highlighting,
+by Jonathan Poelen under the MIT licence, as shipped in `skylighting-core`
+0.15. Quarto's own pandoc predates it. It names `cabal.project` among its
+file types, so fences of project files and of `.cabal` files are both
+`cabal`.
+
 ### Deploying
 
 ```

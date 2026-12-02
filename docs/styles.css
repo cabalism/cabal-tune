@@ -14,3 +14,33 @@ pre.console code > span::before {
 .code-copy-outer-scaffold:has(pre.output) > .code-copy-button {
   display: none;
 }
+
+/* Project files, the cabal fence, in Solarized: light with the light
+   theme and dark with the dark. Fields blue, if and sections green,
+   impl yellow, values cyan, comments in the muted base colour. */
+div.sourceCode:has(> pre.cabal) {
+  background-color: #fdf6e3;
+  border-color: #eee8d5;
+}
+code.cabal { color: #657b83; }
+code.cabal span.co { color: #93a1a1; font-style: italic; }
+code.cabal span.dt,
+code.cabal span.pp { color: #268bd2; }
+code.cabal span.kw,
+code.cabal span.cf { color: #859900; font-weight: bold; }
+code.cabal span.fu { color: #b58900; }
+code.cabal span.cn,
+code.cabal span.st,
+code.cabal span.vs,
+code.cabal span.dv { color: #2aa198; }
+code.cabal span.op,
+code.cabal span.ot { color: #657b83; }
+
+body.quarto-dark div.sourceCode:has(> pre.cabal) {
+  background-color: #002b36;
+  border-color: #073642;
+}
+body.quarto-dark code.cabal { color: #839496; }
+body.quarto-dark code.cabal span.co { color: #586e75; }
+body.quarto-dark code.cabal span.op,
+body.quarto-dark code.cabal span.ot { color: #839496; }

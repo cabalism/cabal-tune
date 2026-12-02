@@ -15,7 +15,7 @@ With `--empty-store` every timed build starts from an empty store of the
 tool's own, in its build directory, so cabal's store is left alone. For
 pandoc on a machine of 24 cores it took 280 s as configured and 172 s with:
 
-```default
+```cabal
 if impl(ghc == 9.12.4)
   jobs: 24
   package *

@@ -41,7 +41,7 @@ With `--write` the settings for the build and for haddock go in the same
 file, each under a line that names it and its compiler, and a search of one
 leaves the other's as they were:
 
-```default
+```cabal
 -- cabal-tune: build ghc-10.0.0.20261109
 if impl(ghc == 10.0.0.20261109)
   jobs: 8

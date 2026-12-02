@@ -20,10 +20,29 @@ Four things decide most of how long a build takes, beyond the code itself:
 - The linker. After an edit to one module, linking can take longer than
   compiling.
 
-The usual advice is to try `-j` and `+RTS -A64m -RTS` and "experiment on your
-own workloads". `cabal-tune` does the experiment, for a clean build, a
-rebuild after an edit, `cabal haddock` and starting `cabal repl`, and keeps
-within the memory you allow it.
+The usual advice, as in [Quick tips for fast iteration in
+Haskell](https://blog.haskell.org/quick-tips-for-fast-iteration-in-haskell/#tuning-ghc-s-runtime-options)
+on the Haskell blog, is to use a fast project and to "experiment on your own
+workloads":
+
+```{.cabal filename="cabal.fast.project"}
+import: cabal.project
+
+-- Step 1: tuning GHC
+program-options
+  ghc-options: +RTS -A64m -RTS
+
+-- Step 2: disable optimizations
+optimization: False
+
+-- Step 3: build parallelism
+jobs: 6
+semaphore: True
+```
+
+`cabal-tune` does the experiment, for a clean build, a rebuild after an
+edit, `cabal haddock` and starting `cabal repl`, and keeps within the memory
+you allow it.
 
 ## A quick look
 
