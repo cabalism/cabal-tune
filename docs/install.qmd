@@ -2,10 +2,17 @@
 title: Getting started
 ---
 
+## What is needed
+
+☑ Linux &emsp; ☐ Mac &emsp; ☐ Windows
+
+You'll need `GHC >= 9.6` to build `cabal-tune` and `cabal >= 3.12` to run it as
+a cabal external command. That is a convenience and not a limitation. You can
+always run the tool directly as `cabal-tune`.
+
 ## Installing
 
-It isn't on Hackage. From a checkout of the
-[repository](https://github.com/cabalism/cabal-tune):
+Install from source with:
 
 ```{.default .console}
 git clone https://github.com/cabalism/cabal-tune
@@ -13,39 +20,62 @@ cd cabal-tune
 cabal install
 ```
 
-That puts the executable where cabal installs them, which has to be on the
-path. `cabal path --installdir` says where that is.
+::: {.callout-tip}
+## Installing straight from GitHub
 
-## What is needed
+cabal can install from the address of a source archive, with no checkout:
 
-| | |
-|---|---|
-| GHC | 9.6 to 10.0 to build the tool. The project it tunes can use another. |
-| cabal | Any from 3.2. Settings under a condition on the compiler, and the file `--write` makes, need 3.8. The semaphore needs 3.12 and GHC 9.8. |
-| Linux | For the memory figures, which are read from `/proc`. Elsewhere on Unix a search runs but `--max-memory` has nothing to go on. |
-| A POSIX shell | For the script that stands in for the compiler. So not Windows as it stands. |
+```{.default .console}
+cabal install https://github.com/cabalism/cabal-tune/archive/refs/heads/main.tar.gz
+```
 
-## How cabal finds it
+Sadly that stops with "none of the packages contain any executables", until
+[haskell/cabal#12499](https://github.com/haskell/cabal/pull/12499) merges and
+cabal is next released.  As a workaround, name the archive in a project file in
+an empty directory:
 
-When cabal is asked for a command it doesn't have, such as `cabal tune`, it
-looks on the path for an executable named `cabal-tune` and runs it with the
-rest of the arguments. It tells the executable where cabal itself is with the
-`CABAL_EXTERNAL_CABAL_PATH` environment variable, and the tool uses that
-cabal for every build. Run by its own name, `cabal-tune` uses the `cabal` on
-the path.
+```{.cabal filename="cabal.project"}
+packages: https://github.com/cabalism/cabal-tune/archive/refs/heads/main.tar.gz
+```
+
+and install the package by name from there:
+
+```{.default .console}
+cabal install cabal-tune
+```
+:::
 
 ## A first run
 
-In a project, with the targets and options you build with:
+In a project, give it what you would give `cabal build`. Here that is all
+targets, without optimisation, eight packages at once:
 
 ```{.default .console}
-cabal-tune -O0 -j8 all
+cabal tune -O0 -j8 all
 ```
 
-builds once from clean and says how much of the time GHC spent collecting
-garbage, how much memory the build held, and whether GHC compiled in
-parallel. Nothing is searched and nothing is recommended. Go on to
-[searching the build](search.qmd).
+It builds the project once from clean and reports. For a small package:
+
+```{.default .output}
+as configured: 7.4 s
+
+The build took 7.4 s.
+GHC spent 1.0 s collecting garbage, 29% of the 3.3 s its 5 processes ran for.
+The largest process held 255 MB.
+All its processes held 881 MB at once at most.
+
+A larger allocation area can save some of that garbage collection
+time, though how much depends on the machine and on how many
+modules GHC compiles at once. Run with --search to measure it.
+
+Note: GHC compiled one module at a time. cabal's -jN builds packages
+side by side but doesn't make GHC compile in parallel. For that, give
+GHC threads of its own with -jN in ghc-options, or add --semaphore,
+which needs cabal 3.12 and GHC 9.8 or later.
+```
+
+"As configured" is the build as you gave it. Nothing is searched and nothing
+is recommended. Go on to [searching the build](search.qmd).
 
 The tool builds in a directory of its own, `dist-newstyle/tune`, and never
 writes to your project files or your sources.
